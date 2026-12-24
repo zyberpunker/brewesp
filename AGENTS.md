@@ -8,9 +8,10 @@ repository.
 - Work from GitHub Project items when possible.
 - Create a separate Git branch for each Project item before implementation
   starts.
-- Use branch names in the form `codex/<project-item-slug>`.
+- Use branch names in the form `<tool>/<project-item-slug>`, with `claude/` or
+  `codex/` as the tool.
 - Prefer including a short identifier or stable keyword from the Project item in
-  the branch name, for example `codex/sensor-stale-failsafe`.
+  the branch name, for example `claude/sensor-stale-failsafe`.
 - Do not mix unrelated Project items in the same branch.
 - Move a Project item from `Ready` to `In progress` when implementation starts.
 - Move a Project item to `In review` only after code changes are complete and
@@ -32,6 +33,10 @@ repository.
 - Prefer draft PRs first, then promote when verification is complete and the
   item is genuinely ready for review.
 - Do not reuse an old branch for a new Project item.
+- Never work directly on `main`. Branch from an updated `main`.
+- Check `git status` first and preserve changes that are not part of the item.
+- Push, merge, release and firmware upload require an explicit request from the
+  user.
 
 ## Project Item Handling
 
@@ -49,6 +54,8 @@ repository.
 - Prefer finishing one Project item end-to-end before starting the next.
 - Do not work on multiple unrelated Project items in parallel unless the user
   explicitly asks for that.
+- `firmware_v2/` is the active firmware. `firmware/` is legacy and is changed only
+  when the item says so.
 - Keep firmware, web, and docs aligned when a feature affects more than one
   area.
 - Update documentation when behavior, wiring, config contracts, or workflows
@@ -62,7 +69,10 @@ repository.
 ## Verification
 
 - Run the most relevant verification available for the changed area before
-  considering the item ready for review.
+  considering the item ready for review. The commands are listed under quality
+  gates in `docs/agent-workflow.md`.
+- Pull requests run the controller tests, the firmware build and the frontend
+  check in GitHub Actions.
 - For firmware changes, at minimum run a local build when possible.
 - For firmware changes that affect hardware behavior, prefer a real device check
   when hardware is available.
@@ -91,14 +101,29 @@ repository.
 - If a planned feature is added, removed, or deferred, reflect that in the
   project and documentation in the same round of work.
 
-## Multi-Agent Workflow
+## Agent Roles
 
-- For structured multi-agent execution, use
-  [docs/agent-workflow.md](C:/Users/ola/git/brewesp/docs/agent-workflow.md) and
-  the role prompts under `.codex/agents/`.
-- Treat `AGENTS.md` as the hard policy layer and the `.codex/agents/` files as
-  execution-role scaffolding.
-- If a role prompt conflicts with `AGENTS.md`, follow `AGENTS.md`.
+When the user gives a user story or an issue, or asks for a feature or a bug fix,
+use the `story` skill in `.claude/skills/story/SKILL.md` and delegate to the roles
+in `.claude/agents/` as it describes. This is a standing request to use those
+agents. For a small change the skill skips `planner` and `coder`. Questions and
+explanations need neither the skill nor the agents.
+
+- `planner` breaks a goal into work items.
+- `coder` implements one work item, test first.
+- `verifier` runs the quality gates.
+- `reviewer` checks the patch against the definition of done.
+- `safety-reviewer` is required for high-risk changes.
+
+For a bug, find the root cause before changing anything, as described in
+`.claude/skills/debug/SKILL.md`.
+
+Tools that do not load `.claude/` on their own, such as Codex, read those files
+directly and take the roles one at a time.
+
+Risk levels, high-risk paths and quality gates are defined in
+`docs/agent-workflow.md`. If a role prompt or skill conflicts with `AGENTS.md`,
+follow `AGENTS.md`.
 
 ## Safety and Operational Rules
 
