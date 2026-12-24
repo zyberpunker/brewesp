@@ -169,7 +169,8 @@ void ThermostatController::apply(OutputDriver &heating, OutputDriver &cooling, u
     return;
   }
 
-  if (state_.heating_command && cooling_on_) {
+  // An unreachable plug may still be on, so the opposite output must be confirmed off before a new start.
+  if (state_.heating_command && (cooling_on_ || (!heating_on_ && !cooling.status().known))) {
     if (!cooling.setState(false)) {
       state_.heating_command = false;
       state_.controller_state = "fault";
@@ -180,7 +181,7 @@ void ThermostatController::apply(OutputDriver &heating, OutputDriver &cooling, u
     cooling_on_ = false;
     cooling_last_off_ms_ = now_ms;
   }
-  if (state_.cooling_command && heating_on_) {
+  if (state_.cooling_command && (heating_on_ || (!cooling_on_ && !heating.status().known))) {
     if (!heating.setState(false)) {
       state_.cooling_command = false;
       state_.controller_state = "fault";

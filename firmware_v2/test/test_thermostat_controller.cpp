@@ -206,6 +206,51 @@ void test_failed_cooling_shutdown_surfaces_output_fault() {
   TEST_ASSERT_EQUAL_STRING("fault", controller.state().controller_state.c_str());
 }
 
+void test_unknown_opposite_output_is_confirmed_off_before_start() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  FakeOutputDriver heating(false, true);
+  FakeOutputDriver cooling(true, false);
+
+  controller.evaluate(config, ProfileRuntimeState(), nominalSensors(18.0f), 0);
+  controller.apply(heating, cooling, 0);
+
+  TEST_ASSERT_EQUAL(1, cooling.setStateCalls());
+  TEST_ASSERT_FALSE(cooling.status().on);
+  TEST_ASSERT_TRUE(heating.status().on);
+}
+
+void test_unreachable_opposite_output_blocks_heating_and_cooling_start() {
+  FermentationConfig config = baseConfig();
+  for (const float beer_c : {18.0f, 22.0f}) {
+    ThermostatController controller;
+    FakeOutputDriver starting(false, true);
+    FakeOutputDriver unreachable(true, false);
+    unreachable.setFailOnFalse(true);
+    const bool heating_demand = beer_c < 20.0f;
+
+    controller.evaluate(config, ProfileRuntimeState(), nominalSensors(beer_c), 0);
+    controller.apply(heating_demand ? starting : unreachable, heating_demand ? unreachable : starting, 0);
+
+    TEST_ASSERT_FALSE(starting.status().on);
+    TEST_ASSERT_EQUAL_STRING("fault", controller.state().controller_state.c_str());
+  }
+}
+
+void test_running_output_survives_opposite_output_becoming_unknown() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  FakeOutputDriver heating(true, true);
+  FakeOutputDriver cooling(false, false);
+  cooling.setFailOnFalse(true);
+
+  controller.evaluate(config, ProfileRuntimeState(), nominalSensors(18.0f), 0);
+  controller.apply(heating, cooling, 0);
+
+  TEST_ASSERT_TRUE(heating.status().on);
+  TEST_ASSERT_EQUAL_STRING("heating", controller.state().controller_state.c_str());
+}
+
 int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_primary_invalid_sensor_faults_controller);
@@ -216,5 +261,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_fault_forces_known_outputs_off);
   RUN_TEST(test_heating_handover_turns_cooling_off_first);
   RUN_TEST(test_failed_cooling_shutdown_surfaces_output_fault);
+  RUN_TEST(test_unknown_opposite_output_is_confirmed_off_before_start);
+  RUN_TEST(test_unreachable_opposite_output_blocks_heating_and_cooling_start);
+  RUN_TEST(test_running_output_survives_opposite_output_becoming_unknown);
   return UNITY_END();
 }

@@ -27,6 +27,8 @@ constexpr uint32_t kOutputRefreshIntervalMs = 30000;
 constexpr uint32_t kMqttReconnectIntervalMs = 5000;
 constexpr uint32_t kWifiRetryIntervalMs = 500;
 constexpr uint32_t kWifiReconnectIntervalMs = 10000;
+// Each attempt scans off-channel and briefly disturbs the recovery AP, so retry less often there.
+constexpr uint32_t kRecoveryWifiRetryIntervalMs = 60000;
 constexpr uint8_t kLocalProfileEditorMaxSteps = 7;
 
 ConfigStore g_store;
@@ -43,6 +45,7 @@ PubSubClient g_mqtt_client(g_wifi_client);
 WebServer g_local_server(80);
 
 bool g_provisioning_mode = false;
+bool g_recovery_forced = false;
 bool g_local_server_started = false;
 bool g_state_dirty = true;
 uint32_t g_last_telemetry_ms = 0;
@@ -1098,6 +1101,14 @@ void beginLocalControlServer() {
   if (g_local_server_started) {
     return;
   }
+  g_local_server_started = true;
+  // The server restarts after every recovery, but WebServer never drops registered routes.
+  static bool routes_registered = false;
+  if (routes_registered) {
+    g_local_server.begin();
+    return;
+  }
+  routes_registered = true;
   g_local_server.on("/", HTTP_GET, handleLocalControlRoot);
   g_local_server.on("/control-owner", HTTP_POST, handleLocalControlOwnerForm);
   g_local_server.on("/manual-output", HTTP_POST, handleLocalManualControlForm);
@@ -1109,7 +1120,6 @@ void beginLocalControlServer() {
   g_local_server.on("/api/manual-output", HTTP_POST, handleLocalManualControlApi);
   g_local_server.onNotFound([]() { g_local_server.send(404, "text/plain", "Not found"); });
   g_local_server.begin();
-  g_local_server_started = true;
 }
 
 bool shutOffForMutualExclusion(OutputDriver &output, const char *label) {
@@ -1125,34 +1135,7 @@ bool shutOffForMutualExclusion(OutputDriver &output, const char *label) {
   return false;
 }
 
-void startProvisioningMode(const String &reason, bool reset_wifi) {
-  if (g_provisioning_mode) {
-    return;
-  }
-  g_provisioning_mode = true;
-  stopLocalControlServer();
-  if (g_mqtt_client.connected()) {
-    publishAvailability("offline");
-    g_mqtt_client.disconnect();
-  }
-  if (reset_wifi) {
-    WiFi.disconnect(true, false);
-    delay(100);
-  }
-  WiFi.mode(WIFI_AP);
-  const IPAddress ap_ip = parseIpOrDefault(g_system_config.recovery_ap.ip, IPAddress(192, 168, 4, 1));
-  WiFi.softAPConfig(ap_ip, ap_ip, IPAddress(255, 255, 255, 0));
-  WiFi.softAP(g_system_config.recovery_ap.ssid.c_str(), g_system_config.recovery_ap.password.c_str());
-  g_provisioning.begin(g_system_config);
-  Serial.printf("Recovery AP started: %s (%s) reason=%s\n", g_system_config.recovery_ap.ssid.c_str(),
-                g_system_config.recovery_ap.ip.c_str(), reason.c_str());
-}
-
-bool connectWifiBlocking(uint32_t timeout_ms) {
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, false);
-  delay(100);
-
+void beginStation() {
   if (!g_system_config.wifi.dhcp && !g_system_config.wifi.static_ip.isEmpty() && !g_system_config.wifi.gateway.isEmpty() &&
       !g_system_config.wifi.subnet.isEmpty()) {
     const IPAddress local = parseIpOrDefault(g_system_config.wifi.static_ip, IPAddress(0, 0, 0, 0));
@@ -1164,6 +1147,53 @@ bool connectWifiBlocking(uint32_t timeout_ms) {
   }
 
   WiFi.begin(g_system_config.wifi.ssid.c_str(), g_system_config.wifi.password.c_str());
+}
+
+void startProvisioningMode(const String &reason, bool reset_wifi) {
+  if (g_provisioning_mode) {
+    return;
+  }
+  g_provisioning_mode = true;
+  stopLocalControlServer();
+  if (g_mqtt_client.connected()) {
+    publishAvailability("offline");
+    g_mqtt_client.disconnect();
+  }
+  // maintainConnectivity() paces the retries; the core's own reconnect loop would starve the AP.
+  WiFi.setAutoReconnect(false);
+  if (reset_wifi) {
+    WiFi.disconnect(true, false);
+    delay(100);
+  }
+  // Keep trying the saved network: Wi-Fi plugs stay in their last state until it is back.
+  const bool keep_station = g_system_config.valid;
+  WiFi.mode(keep_station ? WIFI_AP_STA : WIFI_AP);
+  const IPAddress ap_ip = parseIpOrDefault(g_system_config.recovery_ap.ip, IPAddress(192, 168, 4, 1));
+  WiFi.softAPConfig(ap_ip, ap_ip, IPAddress(255, 255, 255, 0));
+  WiFi.softAP(g_system_config.recovery_ap.ssid.c_str(), g_system_config.recovery_ap.password.c_str());
+  g_provisioning.begin(g_system_config);
+  if (keep_station) {
+    g_last_wifi_reconnect_attempt_ms = millis();
+    beginStation();
+  }
+  Serial.printf("Recovery AP started: %s (%s) reason=%s\n", g_system_config.recovery_ap.ssid.c_str(),
+                g_system_config.recovery_ap.ip.c_str(), reason.c_str());
+}
+
+void stopProvisioningMode() {
+  g_provisioning.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.setAutoReconnect(true);
+  g_provisioning_mode = false;
+  Serial.printf("Wi-Fi is back, recovery AP stopped: %s\n", WiFi.localIP().toString().c_str());
+}
+
+bool connectWifiBlocking(uint32_t timeout_ms) {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true, false);
+  delay(100);
+
+  beginStation();
   const uint32_t started = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - started) < timeout_ms) {
     delay(kWifiRetryIntervalMs);
@@ -1570,6 +1600,17 @@ bool connectMqtt() {
 }
 
 void maintainConnectivity() {
+  if (g_provisioning_mode && g_system_config.valid) {
+    if (WiFi.status() != WL_CONNECTED) {
+      if ((millis() - g_last_wifi_reconnect_attempt_ms) > kRecoveryWifiRetryIntervalMs) {
+        g_last_wifi_reconnect_attempt_ms = millis();
+        WiFi.reconnect();
+      }
+    } else if (!g_recovery_forced) {
+      stopProvisioningMode();
+    }
+  }
+
   if (!g_provisioning_mode && WiFi.status() != WL_CONNECTED) {
     if (g_wifi_disconnect_started_ms == 0) {
       g_wifi_disconnect_started_ms = millis();
@@ -1590,6 +1631,10 @@ void maintainConnectivity() {
 
   if (g_provisioning_mode || WiFi.status() != WL_CONNECTED) {
     return;
+  }
+  if (!g_local_server_started) {
+    syncClock();
+    beginLocalControlServer();
   }
   if (!mqttRuntimeEnabled()) {
     if (g_mqtt_client.connected()) {
@@ -1647,6 +1692,7 @@ void setup() {
 
   const bool force_recovery = digitalRead(kServiceButtonPin) == LOW;
   if (force_recovery) {
+    g_recovery_forced = true;
     ensureOutputs();
     startProvisioningMode("service button held at boot", true);
     return;
