@@ -6,7 +6,7 @@ goal: >
   One sentence describing the intended user-visible or system-visible outcome.
 
 allowed_paths:
-  - "firmware/"
+  - "firmware_v2/"
 
 forbidden_paths:
   - "services/web/"
@@ -14,11 +14,17 @@ forbidden_paths:
 
 depends_on: []
 
+# Names shared with other work items. Leave empty when nothing is shared.
+interfaces:
+  consumes: []
+  produces: []
+
 risk_level: "medium" # low | medium | high
 requires_safety_review: false
 
 required_checks:
-  - "pio run"
+  - "pio run -d firmware_v2 -e esp32dev"
+  - "pio test -d firmware_v2 -e native-tests"
 
 definition_of_done:
   - "Behavior is implemented only within allowed paths."

@@ -3,12 +3,15 @@
 This document defines a repo-specific multi-agent workflow for planning,
 implementation, review, and verification work in BrewESP.
 
-Use this alongside [AGENTS.md](C:/Users/ola/git/brewesp/AGENTS.md):
+Use this alongside [AGENTS.md](../AGENTS.md):
 
 - `AGENTS.md` holds hard repository rules and safety constraints.
-- `.codex/agents/*.md` holds role-specific prompt text.
-- `.codex/agents/work-item-template.yaml` defines the handoff shape between
-  agents.
+- `.claude/skills/story/SKILL.md` is the step-by-step workflow.
+- `.claude/skills/debug/SKILL.md` is how root causes are found.
+- `.claude/agents/*.md` holds the role prompts. Claude Code loads them as
+  subagents. Other tools, such as Codex, read the file for the role they take.
+- `docs/work-item-template.yaml` defines the handoff shape between agents.
+- This file defines risk levels, high-risk paths and quality gates.
 
 ## Goals
 
@@ -26,11 +29,11 @@ The workflow should:
 
 Break the incoming goal or project item into a small number of concrete work
 items with stable task ids, allowed paths, required checks, and a checkable
-definition of done.
+definition of done. Lists what the goal left open instead of deciding silently.
 
 ### `coder`
 
-Implement exactly one work item and stay inside its allowed paths.
+Implement exactly one work item, test first, and stay inside its allowed paths.
 
 ### `reviewer`
 
@@ -39,7 +42,7 @@ rules. Focus on concrete findings and regressions.
 
 ### `verifier`
 
-Run or assess the most relevant quality gates and report hard pass/fail signals.
+Run the quality gates for the changed files and report hard pass/fail signals.
 
 ### `safety-reviewer`
 
@@ -49,7 +52,7 @@ contracts that can affect safe runtime behavior.
 ## Required work item fields
 
 Every planned work item should follow the shared schema in
-`.codex/agents/work-item-template.yaml`.
+`docs/work-item-template.yaml`.
 
 Minimum required fields:
 
@@ -68,10 +71,12 @@ Minimum required fields:
 
 Prefer tasks with a single primary write area:
 
-- `firmware/`
+- `firmware_v2/`
 - `services/web/`
 - `infra/`
 - `docs/`
+
+`firmware/` is the legacy tree. Change it only when the task says so.
 
 Allow cross-area edits only when the task explicitly requires it, for example:
 
@@ -85,19 +90,35 @@ When possible, split work like this:
 2. one task for docs alignment
 3. one task for follow-up cleanup or optional UI polish
 
+## Risk levels
+
+Set the level by impact, not by the size of the change.
+
+- `small` (`risk_level: low`): one or two files, follows an existing pattern, and
+  touches no high-risk path. Examples are wording, styling, or showing a field
+  that is already available. No planner is needed.
+- `normal` (`risk_level: medium`): everything else outside the high-risk paths.
+- `high` (`risk_level: high`): could make heating or cooling behave differently,
+  or change how saved or retained config is interpreted.
+
+When unsure between normal and high, ask whether a bug could leave a heater or
+compressor on, or stop the controller from working offline. If so, it is high.
+
 ## High-risk paths
 
 Changes in the following areas should default to `risk_level: high` and
 `requires_safety_review: true`:
 
-- `firmware/src/controller/`
-- `firmware/include/controller/`
-- `firmware/src/output/`
-- `firmware/include/output/`
-- `firmware/src/sensor/`
-- `firmware/include/sensor/`
-- `firmware/src/config/`
-- `firmware/include/config/`
+- `firmware_v2/src/thermostat_controller.*`
+- `firmware_v2/src/profile_runtime.*`
+- `firmware_v2/src/sensor_manager.*`
+- `firmware_v2/src/*output*`
+- `firmware_v2/src/config_store.*`
+- `firmware_v2/src/app_types.h`
+- `firmware_v2/src/main.cpp`, except the HTML of the local page
+- the same areas in the legacy `firmware/` tree
+- config and command payloads in `services/web/app/main.py` and
+  `services/web/app/mqtt_bridge.py`
 - `docs/mqtt-contract.md`
 - `docs/schemas/`
 
@@ -117,22 +138,36 @@ Use the strongest relevant checks available for the touched area.
 
 Minimum gate:
 
-- `pio run` from `firmware/`
+- `pio run -d firmware_v2 -e esp32dev`
+- `pio test -d firmware_v2 -e native-tests`
+
+If `pio` is not on `PATH`, use the one in PlatformIO's own environment, for
+example `~/.platformio/penv/Scripts/pio.exe` on Windows. The native tests need a
+host C++ compiler. On Windows without one, run them in WSL or rely on the pull
+request checks, and say which.
 
 Expected when relevant:
 
 - manual inspection of control-path logic for heating/cooling mutual exclusion
 - manual review of sensor-fault behavior
+- a list of what must be tried on a real ESP32. Uploading firmware requires the
+  user's go-ahead
 
 ### Web tasks
 
 Minimum gate:
 
+- `npm run check` in `services/web/frontend` when the frontend changed. It also
+  rebuilds the committed bundle in `services/web/app/static/react`, so include
+  that in the change
+- `python -m compileall -q services/web/app` when the backend changed
+
+Also when dependencies or the Dockerfile changed:
+
 - `docker compose -f infra/compose.yaml build web`
 
-Good lightweight fallback when a full build is unnecessary or unavailable:
-
-- Python import or compile smoke checks inside `services/web/`
+There are no backend tests yet. Add one with the first backend logic change that
+needs it.
 
 ### Infra tasks
 
@@ -179,7 +214,7 @@ Incoming goal:
 Good split:
 
 1. `fw-stale-sensor-failsafe`
-   Allowed paths: `firmware/`, `docs/`
+   Allowed paths: `firmware_v2/`, `docs/`
    Requires safety review: `true`
 2. `web-fault-badge`
    Allowed paths: `services/web/`
@@ -195,27 +230,15 @@ Bad split:
 
 The bad split makes review, parallel work, and blame assignment weaker.
 
-## Suggested directory layout
-
-```text
-.codex/
-  agents/
-    planner.md
-    coder.md
-    reviewer.md
-    verifier.md
-    safety-reviewer.md
-    work-item-template.yaml
-docs/
-  agent-workflow.md
-```
-
 ## Operating model
 
-1. Planner reads the goal, `AGENTS.md`, and relevant docs.
-2. Planner emits one or more work items using the shared schema.
-3. A coder agent is assigned exactly one work item.
-4. Reviewer checks the patch against scope and done criteria.
-5. Verifier records quality-gate evidence.
+The `story` skill describes the full sequence. In short:
+
+1. Clarify the goal and set the risk level.
+2. Planner emits one or more work items using the shared schema. The user
+   approves the plan.
+3. A coder agent is assigned exactly one work item at a time.
+4. Verifier records quality-gate evidence.
+5. Reviewer checks the patch against scope and done criteria.
 6. Safety reviewer is required for high-risk work.
 7. Only then should the task move toward `In review`.
