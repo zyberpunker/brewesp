@@ -269,6 +269,19 @@ Behavior:
 - keep controller safe locally
 - expose recovery AP and local config page/API
 - allow repair of network and bootstrap settings
+- keep retrying the saved Wi-Fi network once a minute alongside the AP
+- when the saved network is back, stop the AP and return to `normal` without a
+  reboot, so the control loop and output delays are not reset
+- when recovery was forced with the service button, reconnect to Wi-Fi so network
+  outputs stay controllable, but keep the AP up until the device is restarted
+
+`gpio` outputs are controlled throughout. `shelly_http_rpc` and `kasa_local`
+outputs cannot be reached while Wi-Fi is down and keep their last state until it
+returns, so a plug that is on stays on for the whole outage. Use a plug-side
+auto-off timer or a `gpio` relay where that is not acceptable.
+
+Heating or cooling is only started once the opposite output is confirmed off. If
+that output cannot be reached, the controller reports a fault and does not start.
 
 Recommended AP behavior:
 

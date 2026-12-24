@@ -16,11 +16,18 @@ void ProvisioningServer::begin(const SystemConfig &defaults) {
   defaults_ = defaults;
   last_message_ = "Enter Wi-Fi and output settings. MQTT is required only when config owner is external.";
 
-  server_.on("/", HTTP_GET, [this]() { handleRoot(); });
-  server_.on("/save", HTTP_POST, [this]() { handleSave(); });
-  server_.on("/api/system-config", HTTP_POST, [this]() { handleApiSave(); });
-  server_.onNotFound([this]() { handleNotFound(); });
+  if (!routes_registered_) {
+    routes_registered_ = true;
+    server_.on("/", HTTP_GET, [this]() { handleRoot(); });
+    server_.on("/save", HTTP_POST, [this]() { handleSave(); });
+    server_.on("/api/system-config", HTTP_POST, [this]() { handleApiSave(); });
+    server_.onNotFound([this]() { handleNotFound(); });
+  }
   server_.begin();
+}
+
+void ProvisioningServer::stop() {
+  server_.stop();
 }
 
 void ProvisioningServer::loop() {

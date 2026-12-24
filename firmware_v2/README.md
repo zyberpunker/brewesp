@@ -11,6 +11,7 @@ Current scope in this rewrite:
 - local `system_config` persisted in NVS
 - explicit `config_owner` in `system_config` with `local` or `external` runtime ownership
 - recovery AP with onboarding page for Wi-Fi and MQTT bootstrap
+- automatic return from the recovery AP to normal operation when the saved Wi-Fi network is back
 - minimal local HTTP control-owner page/API in normal operation for live owner switching without reboot
 - local HTTP fallback page for status, manual control, thermostat edits, and one stored profile directly on the ESP
 - cached `fermentation_config` persisted in NVS

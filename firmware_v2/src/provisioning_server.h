@@ -7,6 +7,7 @@
 class ProvisioningServer {
  public:
   void begin(const SystemConfig &defaults);
+  void stop();
   void loop();
   bool consumePendingConfig(SystemConfig &config);
 
@@ -25,5 +26,6 @@ class ProvisioningServer {
   SystemConfig defaults_;
   SystemConfig pending_;
   bool has_pending_ = false;
+  bool routes_registered_ = false;
   String last_message_;
 };
