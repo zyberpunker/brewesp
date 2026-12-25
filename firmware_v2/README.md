@@ -58,6 +58,10 @@ Current local thermostat behavior:
 
 - thermostat setpoint, hysteresis, and output delays can be saved locally from the same fallback page
 - thermostat settings can be saved without changing mode, or saved while switching the active mode back to `thermostat`
+- an output starts when the control temperature is outside `setpoint +/- hysteresis` and runs until the setpoint is reached; it never starts inside the band (same rule in profile mode)
+- a run also ends on control-sensor fault, chamber limit or reboot; after a reboot it is not resumed inside the band, but a Wi-Fi plug that cannot be reached stays as it is until it can be reached again
+- an output switched off from outside is not restarted inside the band; outside the band it is started again on the next cycle, without the output delay
+- switching from manual to thermostat or profile mode inside the band lets a running output continue to setpoint
 
 Current local manual behavior:
 
