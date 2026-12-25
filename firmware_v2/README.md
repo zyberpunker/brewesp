@@ -81,11 +81,11 @@ Current local sensor settings:
 - all three numbers are checked on every save, also when the chamber probe is not used; a value outside its limits, empty or not numeric rejects the whole save
 - the limits apply to this form only; saved or MQTT config outside them still loads
 - offsets apply at the next sensor reading
-- the chamber limit is the distance from the setpoint where heating or cooling is blocked; it only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection
+- the chamber limit is the distance from the setpoint where heating or cooling is blocked; it only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection. If the chamber probe stays unusable for `sensor_stale_s` (the last good reading is used until then; after a restart there is none), beer control continues without the limit and without a fault
 - probe roles follow the order on the bus until probe ROMs are saved in `system_config`, and the local page cannot save them: if the beer probe is lost, the chamber probe can be read as the beer probe without a fault. Warm one probe by hand to check the roles, and restart the ESP after connecting a probe
 - selecting the chamber probe as control sensor requires "Use chamber probe"
 - the form shows values rounded to 0.01, and saving stores the rounded value
-- when the chamber probe is used but its status is not `ok`, the page warns: the limit is not applied, and outputs stay off if it is the control probe
+- when the chamber probe is used but its status is not `ok`, the page warns. If it is the control probe, outputs stay off. Otherwise, in thermostat and profile mode, the limit is dropped about `sensor_stale_s` after the last good reading, or at once after a restart, a blocked output can then start, and `controller_reason` reports it; check both probes and their cables, since a lost beer probe can also show up here
 - switching `config_owner` to `external` lets the retained MQTT config replace the local values
 
 First save on a device without a valid `fermentation_config`:

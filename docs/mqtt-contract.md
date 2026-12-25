@@ -451,6 +451,15 @@ Payload example:
   `control_sensor_stale` should therefore publish with severity `fault`
 - non-primary probe alerts should normally publish as `alarm` or `warning`,
   not `fault`
+- with `control_sensor=primary` and the chamber limit enabled, in thermostat and
+  profile mode, control continues without the limit once the chamber probe has
+  been unusable for `sensor_stale_s`; `fault` stays null and `controller_reason`
+  says so
+- automations should detect this from `control_sensor`, `mode`,
+  `secondary_sensor_enabled` and `chamber_probe_present`, `chamber_probe_valid`
+  and `chamber_probe_stale`, not by parsing `controller_reason`; the probe flags
+  change at the first bad reading, up to about `sensor_stale_s` before the limit
+  is dropped
 
 ### `config/desired`
 

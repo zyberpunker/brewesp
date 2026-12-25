@@ -840,8 +840,12 @@ String localControlPage(const String &message, bool is_error) {
   page += "<p class='help'>Offsets apply at the next sensor reading. The chamber limit is how far from the setpoint the chamber may be before heating or cooling is blocked. It only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection.</p>";
   page += "<p class='help'>Warm one probe by hand to check which one is beer and which is chamber: if the beer probe is lost, the chamber probe can take its place. Restart the ESP after connecting a probe.</p>";
   if (sensors.secondary_enabled && probeStatusLabel(snapshot.chamber) != "ok") {
-    page += "<div class='banner error'>Chamber probe is " + probeStatusLabel(snapshot.chamber) +
-            ": the chamber limit is not applied, and outputs stay off if it is the control probe.</div>";
+    page += "<div class='banner error'>Chamber probe is " + probeStatusLabel(snapshot.chamber) + ": " +
+            (sensors.control_sensor == "secondary"
+                 ? String("it is the control probe, so outputs stay off. Check the probe and its cable.")
+                 : "in thermostat and profile mode the chamber limit is dropped about " + String(g_fermentation_config.alarms.sensor_stale_s) +
+                       " s after the last good reading, or at once after a restart, and a blocked output can then start. Check both probes and their cables: a lost beer probe can also show up here.") +
+            "</div>";
   }
   page += "<form method='post' action='/sensors/save'><div class='grid'>";
   page += "<div><label for='primary_offset_c'>Beer probe offset (C)</label><input id='primary_offset_c' name='primary_offset_c' type='number' min='-5' max='5' step='0.01' value='" +

@@ -29,4 +29,6 @@ class ThermostatController {
   bool cooling_on_ = false;
   uint32_t heating_last_off_ms_ = 0;
   uint32_t cooling_last_off_ms_ = 0;
+  float held_chamber_c_ = NAN;
+  uint32_t chamber_ok_ms_ = 0;
 };
