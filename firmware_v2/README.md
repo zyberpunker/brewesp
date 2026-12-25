@@ -13,7 +13,7 @@ Current scope in this rewrite:
 - recovery AP with onboarding page for Wi-Fi and MQTT bootstrap
 - automatic return from the recovery AP to normal operation when the saved Wi-Fi network is back
 - minimal local HTTP control-owner page/API in normal operation for live owner switching without reboot
-- local HTTP fallback page for status, manual control, thermostat edits, sensor settings, and one stored profile directly on the ESP
+- local HTTP fallback page for status, manual control, thermostat edits, sensor settings, probe roles, and one stored profile directly on the ESP
 - cached `fermentation_config` persisted in NVS
 - local `manual`, `thermostat`, and `profile` fermentation modes
 - local profile runtime persisted in NVS for reboot recovery
@@ -36,9 +36,10 @@ Current ownership behavior:
 
 Current local owner endpoints in normal operation:
 
-- `GET /` local owner page plus fallback thermostat/sensor/profile controls
+- `GET /` local owner page plus fallback thermostat/probe/sensor/profile controls
 - `POST /manual-output` save local `manual` mode with `off`, `heating`, or `cooling`
 - `POST /thermostat/save` save thermostat settings locally and optionally switch mode to `thermostat`
+- `POST /probes/save` save the probe roles in `system_config` (form fields `beer_probe_rom` and `chamber_probe_rom`; both are required, an empty value clears the role)
 - `POST /sensors/save` save sensor settings locally (form fields `primary_offset_c`, `secondary_enabled`, `secondary_offset_c`, `secondary_limit_hysteresis_c`, `control_sensor`)
 - `POST /profile/save` save one local profile with up to 7 steps
 - `POST /profile/command` local `profile_start`, `profile_pause`, `profile_resume`, `profile_release_hold`, or `profile_stop`
@@ -75,6 +76,15 @@ Current local thermostat behavior:
 - switching from manual to thermostat or profile mode inside the band lets a running output continue to setpoint
 - if the opposite output cannot be switched off, the running output is switched off too; the fault stays while the switch-off is retried, and a plug that does not answer may still be on
 
+Current local probe roles:
+
+- "Probe roles" lists the probes found with their raw temperature (no offset) and saves one ROM per role in `system_config`; writable only when `config_owner=local`. A save is applied at once with a new sensor reading, without a restart
+- each role takes "Not set", a probe found on the bus or an already saved ROM. A saved probe that is missing stays selected, so saving while it is loose keeps its role. One probe cannot have both roles
+- set manual off before warming a probe or changing roles, since both can start or stop outputs. An offset belongs to the role, not the probe, so check the offsets after changing roles
+- roles without a saved ROM follow the order on the bus: with no saved ROMs, if the beer probe is lost, the chamber probe can be read as the beer probe without a fault. Warm one probe by hand to tell them apart. While roles are not saved, also set manual off before connecting probes
+- a saved ROM is never used for the other role; with a saved beer ROM, a lost beer probe faults and turns the outputs off when beer is the control sensor (with `control_sensor=secondary` only the chamber probe faults control)
+- switching `config_owner` to `external` keeps the saved ROMs; MQTT patches do not change them
+
 Current local sensor settings:
 
 - writable only when `config_owner=local`: beer probe offset and chamber probe offset (-5 to 5 C), chamber probe use, chamber limit (0.1 to 25 C) and control sensor (`primary` is the beer probe, `secondary` the chamber probe)
@@ -82,10 +92,9 @@ Current local sensor settings:
 - the limits apply to this form only; saved or MQTT config outside them still loads
 - offsets apply at the next sensor reading
 - the chamber limit is the distance from the setpoint where heating or cooling is blocked; it only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection. If the chamber probe stays unusable for `sensor_stale_s` (the last good reading is used until then; after a restart there is none), beer control continues without the limit and without a fault
-- probe roles follow the order on the bus until probe ROMs are saved in `system_config`, and the local page cannot save them: if the beer probe is lost, the chamber probe can be read as the beer probe without a fault. Warm one probe by hand to check the roles, and restart the ESP after connecting a probe
 - selecting the chamber probe as control sensor requires "Use chamber probe"
 - the form shows values rounded to 0.01, and saving stores the rounded value
-- when the chamber probe is used but its status is not `ok`, the page warns. If it is the control probe, outputs stay off. Otherwise, in thermostat and profile mode, the limit is dropped about `sensor_stale_s` after the last good reading, or at once after a restart, a blocked output can then start, and `controller_reason` reports it; check both probes and their cables, since a lost beer probe can also show up here
+- when the chamber probe is used but its status is not `ok`, the page warns. If it is the control probe, outputs stay off. Otherwise, in thermostat and profile mode, the limit is dropped about `sensor_stale_s` after the last good reading, or at once after a restart, a blocked output can then start, and `controller_reason` reports it; check the probe and its cable. With no saved probe ROMs check both probes, since a lost beer probe can also show up here
 - switching `config_owner` to `external` lets the retained MQTT config replace the local values
 
 First save on a device without a valid `fermentation_config`:

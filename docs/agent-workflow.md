@@ -112,6 +112,7 @@ Changes in the following areas should default to `risk_level: high` and
 - `firmware_v2/src/thermostat_controller.*`
 - `firmware_v2/src/profile_runtime.*`
 - `firmware_v2/src/sensor_manager.*`
+- `firmware_v2/src/probe_roles.h`
 - `firmware_v2/src/*output*`
 - `firmware_v2/src/config_store.*`
 - `firmware_v2/src/app_types.h`

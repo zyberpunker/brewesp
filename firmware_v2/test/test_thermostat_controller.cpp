@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "../src/probe_roles.h"
 #include "../src/profile_runtime.h"
 #include "../src/thermostat_controller.h"
 
@@ -1918,6 +1919,173 @@ void test_external_off_does_not_delay_opposite_output() {
   }
 }
 
+namespace {
+const char *const kBeerRom = "28aa000000000001";
+const char *const kChamberRom = "28bb000000000002";
+
+FoundProbe foundProbe(const char *rom, float raw_c = 20.0f) {
+  FoundProbe probe;
+  probe.rom = rom;
+  probe.raw_c = raw_c;
+  return probe;
+}
+
+void assertRoles(const FoundProbe *found, size_t count, const char *beer_rom, const char *chamber_rom, int beer,
+                 int chamber) {
+  const ProbeRoleSelection roles = selectProbeRoles(found, count, beer_rom, chamber_rom);
+  TEST_ASSERT_EQUAL(beer, roles.beer);
+  TEST_ASSERT_EQUAL(chamber, roles.chamber);
+}
+}  // namespace
+
+void test_probe_roles_without_roms_follow_bus_order() {
+  const FoundProbe found[] = {foundProbe(kBeerRom), foundProbe(kChamberRom)};
+  assertRoles(found, 2, "", "", 0, 1);
+}
+
+void test_probe_roles_pinned_ignore_bus_order_and_case() {
+  const FoundProbe found[] = {foundProbe(kChamberRom), foundProbe(kBeerRom)};
+  assertRoles(found, 2, "28AA000000000001", "28BB000000000002", 1, 0);
+}
+
+void test_probe_roles_pinned_beer_absent() {
+  const FoundProbe found[] = {foundProbe(kChamberRom)};
+  assertRoles(found, 1, kBeerRom, kChamberRom, -1, 0);
+}
+
+void test_probe_roles_only_chamber_pinned_beer_absent() {
+  const FoundProbe found[] = {foundProbe(kChamberRom)};
+  assertRoles(found, 1, "", kChamberRom, -1, 0);
+}
+
+void test_probe_roles_only_chamber_pinned_first_on_bus() {
+  const FoundProbe found[] = {foundProbe(kChamberRom), foundProbe(kBeerRom)};
+  assertRoles(found, 2, "", kChamberRom, 1, 0);
+}
+
+void test_probe_roles_only_beer_pinned_beer_absent() {
+  const FoundProbe found[] = {foundProbe(kChamberRom)};
+  assertRoles(found, 1, kBeerRom, "", -1, 0);
+}
+
+void test_probe_roles_duplicate_roms_give_beer_only() {
+  const FoundProbe found[] = {foundProbe(kBeerRom), foundProbe(kChamberRom)};
+  assertRoles(found, 2, kBeerRom, kBeerRom, 0, -1);
+}
+
+void test_probe_roles_failed_address_keeps_its_place() {
+  const FoundProbe found[] = {foundProbe("", NAN), foundProbe(kChamberRom)};
+  assertRoles(found, 2, "", "", 0, 1);
+}
+
+// OneWire::search can report one device twice in a pass.
+void test_probe_roles_doubled_chamber_never_fills_beer() {
+  const FoundProbe found[] = {foundProbe(kChamberRom), foundProbe(kChamberRom), foundProbe(kBeerRom)};
+  assertRoles(found, 2, "", kChamberRom, -1, 0);
+  assertRoles(found, 3, "", kChamberRom, 2, 0);
+}
+
+void test_probe_roles_doubled_probe_fills_one_role() {
+  const FoundProbe found[] = {foundProbe(kBeerRom), foundProbe(kBeerRom), foundProbe(kChamberRom)};
+  assertRoles(found, 3, kBeerRom, "", 0, 2);
+  assertRoles(found, 3, "", "", 0, 2);
+  assertRoles(found, 2, kBeerRom, kBeerRom, 0, -1);
+  const FoundProbe failed[] = {foundProbe("", NAN), foundProbe("", NAN), foundProbe(kChamberRom)};
+  assertRoles(failed, 3, "", "", 0, 1);
+}
+
+void test_probe_roles_only_beer_pinned_leaves_its_probe() {
+  const FoundProbe found[] = {foundProbe(kBeerRom), foundProbe(kChamberRom)};
+  assertRoles(found, 2, kBeerRom, "", 0, 1);
+}
+
+void test_probe_roles_failed_second_slot_is_chamber() {
+  const FoundProbe found[] = {foundProbe(kBeerRom), foundProbe("", NAN)};
+  assertRoles(found, 2, "", "", 0, 1);
+}
+
+void test_probe_roles_empty_bus() {
+  assertRoles(nullptr, 0, "", "", -1, -1);
+  assertRoles(nullptr, 0, kBeerRom, kChamberRom, -1, -1);
+}
+
+void test_lost_pinned_beer_probe_stops_heating() {
+  const FermentationConfig config = baseConfig();
+  ThermostatController controller;
+  FakeOutputDriver heating;
+  FakeOutputDriver cooling;
+  const auto sensors = [](const FoundProbe *found, size_t count) {
+    const ProbeRoleSelection roles = selectProbeRoles(found, count, kBeerRom, kChamberRom);
+    SensorSnapshot snapshot;
+    const auto fill = [found](ProbeReading &probe, int index) {
+      probe.present = probe.valid = index >= 0;
+      probe.stale = index < 0;
+      probe.adjusted_c = index >= 0 ? found[index].raw_c : NAN;
+    };
+    fill(snapshot.beer, roles.beer);
+    fill(snapshot.chamber, roles.chamber);
+    return snapshot;
+  };
+  const FoundProbe both[] = {foundProbe(kBeerRom, 18.0f), foundProbe(kChamberRom, 5.0f)};
+  runCycle(controller, config, sensors(both, 2), heating, cooling, 1000);
+  TEST_ASSERT_TRUE(heating.status().on);
+
+  const ControllerState &state = runCycle(controller, config, sensors(both + 1, 1), heating, cooling, 2000);
+
+  TEST_ASSERT_EQUAL_STRING("beer sensor missing", state.fault.c_str());
+  TEST_ASSERT_FALSE(heating.status().on);
+  TEST_ASSERT_FALSE(cooling.status().on);
+}
+
+namespace {
+const char *const kBeerRomUpper = "28AA000000000001";
+const char *const kOtherRom = "28cc000000000003";
+
+bool rolesAccepted(const char *beer, const char *chamber, const FoundProbe *found, size_t count,
+                   const char *saved_beer = "", const char *saved_chamber = "") {
+  String error;
+  const bool ok = validateProbeRoles(beer, chamber, found, count, saved_beer, saved_chamber, error);
+  TEST_ASSERT_EQUAL(ok, error.isEmpty());
+  return ok;
+}
+}  // namespace
+
+void test_probe_rom_list_has_each_rom_once() {
+  String roms[4];
+  size_t count = 0;
+  TEST_ASSERT_TRUE(addProbeRom(roms, count, kBeerRom));
+  TEST_ASSERT_FALSE(addProbeRom(roms, count, kBeerRomUpper));
+  TEST_ASSERT_FALSE(addProbeRom(roms, count, ""));
+  TEST_ASSERT_TRUE(addProbeRom(roms, count, kChamberRom));
+  TEST_ASSERT_EQUAL(2, count);
+  TEST_ASSERT_EQUAL_STRING(kBeerRom, roms[0].c_str());
+  TEST_ASSERT_EQUAL_STRING(kChamberRom, roms[1].c_str());
+}
+
+void test_probe_roles_save_accepts_empty_found_and_saved() {
+  const FoundProbe found[] = {foundProbe("", NAN), foundProbe(kChamberRom), foundProbe(kBeerRom)};
+  TEST_ASSERT_TRUE(rolesAccepted("", "", found, 3));
+  TEST_ASSERT_TRUE(rolesAccepted("", "", nullptr, 0, kBeerRom, kChamberRom));
+  TEST_ASSERT_TRUE(rolesAccepted(kBeerRom, kChamberRom, found, 3));
+  TEST_ASSERT_TRUE(rolesAccepted(kBeerRomUpper, "", found, 3));
+  // Saved but absent, also when the roles are swapped with one probe gone.
+  TEST_ASSERT_TRUE(rolesAccepted(kBeerRom, kChamberRom, found, 2, kBeerRom, kChamberRom));
+  TEST_ASSERT_TRUE(rolesAccepted(kBeerRom, kChamberRom, nullptr, 0, kBeerRom, kChamberRom));
+  TEST_ASSERT_TRUE(rolesAccepted(kChamberRom, kBeerRom, found, 2, kBeerRom, kChamberRom));
+}
+
+void test_probe_roles_save_rejects_same_probe_twice() {
+  const FoundProbe found[] = {foundProbe(kBeerRom)};
+  TEST_ASSERT_FALSE(rolesAccepted(kBeerRom, kBeerRom, found, 1));
+  TEST_ASSERT_FALSE(rolesAccepted(kBeerRom, kBeerRomUpper, found, 1));
+}
+
+void test_probe_roles_save_rejects_unknown_rom() {
+  const FoundProbe found[] = {foundProbe("", NAN), foundProbe(kBeerRom)};
+  TEST_ASSERT_FALSE(rolesAccepted(kOtherRom, "", found, 2, kBeerRom, ""));
+  TEST_ASSERT_FALSE(rolesAccepted("", kOtherRom, found, 2));
+}
+
 int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_primary_invalid_sensor_faults_controller);
@@ -2003,5 +2171,23 @@ int main(int argc, char **argv) {
   RUN_TEST(test_external_off_after_unknown_status_starts_delay);
   RUN_TEST(test_external_on_during_delay_restarts_delay);
   RUN_TEST(test_external_off_does_not_delay_opposite_output);
+  RUN_TEST(test_probe_roles_without_roms_follow_bus_order);
+  RUN_TEST(test_probe_roles_pinned_ignore_bus_order_and_case);
+  RUN_TEST(test_probe_roles_pinned_beer_absent);
+  RUN_TEST(test_probe_roles_only_chamber_pinned_beer_absent);
+  RUN_TEST(test_probe_roles_only_chamber_pinned_first_on_bus);
+  RUN_TEST(test_probe_roles_only_beer_pinned_beer_absent);
+  RUN_TEST(test_probe_roles_duplicate_roms_give_beer_only);
+  RUN_TEST(test_probe_roles_failed_address_keeps_its_place);
+  RUN_TEST(test_probe_roles_doubled_chamber_never_fills_beer);
+  RUN_TEST(test_probe_roles_doubled_probe_fills_one_role);
+  RUN_TEST(test_probe_roles_only_beer_pinned_leaves_its_probe);
+  RUN_TEST(test_probe_roles_failed_second_slot_is_chamber);
+  RUN_TEST(test_probe_roles_empty_bus);
+  RUN_TEST(test_probe_rom_list_has_each_rom_once);
+  RUN_TEST(test_probe_roles_save_accepts_empty_found_and_saved);
+  RUN_TEST(test_probe_roles_save_rejects_same_probe_twice);
+  RUN_TEST(test_probe_roles_save_rejects_unknown_rom);
+  RUN_TEST(test_lost_pinned_beer_probe_stops_heating);
   return UNITY_END();
 }

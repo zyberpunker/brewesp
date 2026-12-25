@@ -214,6 +214,7 @@ Additional OTA fields:
   valid fermentation config). When a probe disappears, one message can still show
   `stale` as `false` while `present` and `valid` are already `false`. The legacy
   `firmware/` tree uses a fixed `30` second timeout.
+- in `firmware_v2`, `beer_probe_rom` and `chamber_probe_rom` are empty when no probe has the role or its address could not be read, and hold the saved ROM when that probe is missing
 
 `profile_runtime` is the runtime truth for an active profile. Frontends should
 use it instead of inferring progress from desired config alone.
