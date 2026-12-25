@@ -22,6 +22,7 @@ class ThermostatController {
  private:
   void syncTrackedState(OutputDriver &heating, OutputDriver &cooling);
   void forceOff(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms);
+  bool switchOff(OutputDriver &output, bool &tracked_on, uint32_t &last_off_ms, const char *failure, uint32_t now_ms);
 
   ControllerState state_;
   bool heating_on_ = false;

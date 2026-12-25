@@ -283,6 +283,12 @@ auto-off timer or a `gpio` relay where that is not acceptable.
 Heating or cooling is only started once the opposite output is confirmed off. If
 that output cannot be reached, the controller reports a fault and does not start.
 
+If the opposite output cannot be switched off, a running output is switched off
+too. While an output should be off and the controller tracks it as on, a failed
+switch-off is retried every control cycle and the fault stays. A failed or
+unconfirmed switch-off also starts the output delay. An unreachable plug that was
+not known to be on does not end a run.
+
 Recommended AP behavior:
 
 - SSID pattern: `brewesp-setup-<suffix>`
