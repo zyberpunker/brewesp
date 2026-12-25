@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <strings.h>
 #include <utility>
 
 class String {
@@ -28,6 +29,10 @@ class String {
 
   size_t length() const {
     return value_.length();
+  }
+
+  bool equalsIgnoreCase(const String &other) const {
+    return strcasecmp(value_.c_str(), other.value_.c_str()) == 0;
   }
 
   String &operator=(const char *value) {

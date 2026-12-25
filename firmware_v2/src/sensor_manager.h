@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "app_types.h"
+#include "probe_roles.h"
 
 class SensorManager {
  public:
@@ -15,10 +16,11 @@ class SensorManager {
   const SensorSnapshot &snapshot() const;
 
  private:
+  static constexpr size_t kMaxDevices = 8;
+
   void resetSnapshot(uint32_t now_ms, uint32_t stale_limit_ms);
-  void updateProbe(ProbeReading &probe, const String &expected_rom, const DeviceAddress address, bool matched,
-                   float offset_c, uint32_t now_ms, uint32_t stale_limit_ms);
-  int findByRom(const String &rom, DeviceAddress *addresses, size_t count, const bool *used) const;
+  void updateProbe(ProbeReading &probe, const String &expected_rom, const FoundProbe *found, float offset_c,
+                   uint32_t now_ms, uint32_t stale_limit_ms);
   static String addressToString(const DeviceAddress address);
 
   std::unique_ptr<OneWire> onewire_;
@@ -26,4 +28,6 @@ class SensorManager {
   int gpio_ = -1;
   uint32_t last_poll_ms_ = 0;
   SensorSnapshot snapshot_;
+  FoundProbe found_[kMaxDevices];
+  size_t found_count_ = 0;
 };

@@ -69,16 +69,18 @@ When the probes are connected for the first time:
 2. Boot BrewESP and open the device page in the web UI.
 3. Read the `Beer probe ROM` value from the device detail sensor status view.
 4. Disconnect power and connect the `chamber probe` as well.
-5. Boot again and read the `Chamber probe ROM` value from the same view.
+5. Boot again. The chamber probe is the ROM that differs from step 3; it may be shown as the beer probe.
 6. Store these ROMs in `system_config` later so the mapping stays deterministic
    even if probes are swapped or one probe is temporarily missing.
 
-Current firmware fallback behavior before ROMs are pinned:
+Current firmware fallback behavior for roles without a saved ROM:
 
-- first detected DS18B20 becomes `beer`
-- second detected DS18B20 becomes `chamber`
+- roles follow the order on the OneWire bus, which depends on the ROMs and not on the order of connection: first `beer`, then `chamber`
+- a probe with a saved ROM is never used for the other role
 
 That is fine for bring-up, but explicit ROM mapping is the correct end state.
+
+Probes connected while the ESP is running are found at the next reading. Without saved roles the first probe becomes `beer` at once, control can start, and the roles can swap when the second probe is connected, so set manual off before connecting probes.
 
 ### Optional service/recovery button
 

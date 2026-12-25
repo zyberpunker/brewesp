@@ -838,7 +838,7 @@ String localControlPage(const String &message, bool is_error) {
   const SensorControlConfig &sensors = g_fermentation_config.sensors;
   page += "<section><h2>Sensor settings</h2>";
   page += "<p class='help'>Offsets apply at the next sensor reading. The chamber limit is how far from the setpoint the chamber may be before heating or cooling is blocked. It only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection.</p>";
-  page += "<p class='help'>Warm one probe by hand to check which one is beer and which is chamber: if the beer probe is lost, the chamber probe can take its place. Restart the ESP after connecting a probe.</p>";
+  page += "<p class='help'>Warm one probe by hand to check which one is beer and which is chamber: until probe ROMs are saved, the chamber probe can take the place of a lost beer probe.</p>";
   if (sensors.secondary_enabled && probeStatusLabel(snapshot.chamber) != "ok") {
     page += "<div class='banner error'>Chamber probe is " + probeStatusLabel(snapshot.chamber) + ": " +
             (sensors.control_sensor == "secondary"
