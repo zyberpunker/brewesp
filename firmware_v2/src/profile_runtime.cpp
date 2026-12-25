@@ -6,9 +6,34 @@ constexpr uint32_t kProfileRuntimePersistIntervalMs = 300000UL;
 uint32_t nextConfigVersion(uint32_t current) {
   return current == 0 ? 1 : current + 1;
 }
+
+// Step labels are ignored: the runtime never uses them.
+bool sameProfile(const ProfileConfig &a, const ProfileConfig &b) {
+  if (a.id != b.id || a.step_count != b.step_count) {
+    return false;
+  }
+  for (uint8_t index = 0; index < a.step_count; ++index) {
+    const ProfileStepConfig &left = a.steps[index];
+    const ProfileStepConfig &right = b.steps[index];
+    if (left.id != right.id || left.target_c != right.target_c || left.hold_duration_s != right.hold_duration_s ||
+        left.ramp_duration_s != right.ramp_duration_s || left.advance_policy != right.advance_policy) {
+      return false;
+    }
+  }
+  return true;
+}
 }
 
-bool ProfileRuntimeManager::syncToConfig(const FermentationConfig &config, ConfigStore &store, uint32_t now_ms) {
+bool ProfileRuntimeManager::syncToConfig(const FermentationConfig &config, ConfigStore &store, uint32_t now_ms,
+                                         const ProfileConfig *previous_profile) {
+  if (previous_profile != nullptr && config.mode == "profile" && matchesConfig(config) &&
+      sameProfile(*previous_profile, config.profile)) {
+    // Keep the position and re-stamp it with the new version. No update() here: only the main loop knows the
+    // sensor state. A failed persist leaves the RAM state running.
+    persist(store, config.version, now_ms, true);
+    return true;
+  }
+
   reset();
 
   if (config.mode != "profile" || config.profile.step_count == 0) {

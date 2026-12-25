@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "../src/profile_runtime.h"
 #include "../src/thermostat_controller.h"
 
 namespace {
@@ -139,7 +140,316 @@ struct Rig {
 };
 }  // namespace
 
+#include "../src/profile_runtime.cpp"
 #include "../src/thermostat_controller.cpp"
+
+// Fake NVS for the profile runtime. Simplified from config_store.cpp: it has the version check and adds running time
+// on save, but omits the signed millis guard and the size limit.
+namespace {
+struct FakeRuntimeStorage {
+  bool present = false;
+  bool fail_save = false;
+  uint32_t config_version = 0;
+  ProfileRuntimeState runtime;
+};
+FakeRuntimeStorage g_stored;
+}  // namespace
+
+bool ConfigStore::saveFermentationConfig(const FermentationConfig &) {
+  return true;
+}
+
+bool ConfigStore::loadProfileRuntime(uint32_t expected_config_version, ProfileRuntimeState &runtime) {
+  if (!g_stored.present || g_stored.config_version != expected_config_version) {
+    return false;
+  }
+  runtime = g_stored.runtime;
+  return runtime.active;
+}
+
+bool ConfigStore::saveProfileRuntime(uint32_t config_version, const ProfileRuntimeState &runtime, uint32_t now_ms) {
+  if (g_stored.fail_save) {
+    return false;
+  }
+  const bool timers_running = !runtime.paused && runtime.phase != "faulted" && runtime.phase != "completed";
+  ProfileRuntimeState stored = runtime;
+  if (timers_running && runtime.step_started_ms != 0) {
+    stored.step_base_elapsed_s += (now_ms - runtime.step_started_ms) / 1000UL;
+  }
+  if (timers_running && runtime.step_hold_started_ms != 0) {
+    stored.hold_base_elapsed_s += (now_ms - runtime.step_hold_started_ms) / 1000UL;
+  }
+  stored.step_started_ms = 0;
+  stored.step_hold_started_ms = 0;
+  g_stored.present = true;
+  g_stored.config_version = config_version;
+  g_stored.runtime = stored;
+  return true;
+}
+
+bool ConfigStore::clearProfileRuntime() {
+  g_stored.present = false;
+  return true;
+}
+
+namespace {
+// Uptimes stay far above any elapsed time so stepStartedAtSeconds() never clamps to 0.
+constexpr uint32_t kStartMs = 10000000UL;
+constexpr uint32_t kRebootMs = 20000000UL;
+
+uint32_t after(uint32_t seconds) {
+  return kStartMs + seconds * 1000UL;
+}
+
+uint32_t stepElapsed(const ProfileRuntimeManager &runtime, uint32_t now_ms) {
+  return now_ms / 1000UL - runtime.stepStartedAtSeconds(now_ms);
+}
+
+uint32_t holdElapsed(const ProfileRuntimeManager &runtime, uint32_t now_ms) {
+  return now_ms / 1000UL - runtime.stepHoldStartedAtSeconds(now_ms);
+}
+
+ProfileStepConfig profileStep(const char *id, float target_c, uint32_t hold_s, uint32_t ramp_s) {
+  ProfileStepConfig step;
+  step.id = id;
+  step.label = id;
+  step.target_c = target_c;
+  step.hold_duration_s = hold_s;
+  step.ramp_duration_s = ramp_s;
+  return step;
+}
+
+FermentationConfig profileRunConfig() {
+  FermentationConfig config = baseConfig();
+  config.mode = "profile";
+  config.version = 1;
+  config.profile.id = "ale";
+  config.profile.step_count = 3;
+  config.profile.steps[0] = profileStep("step-1", 18.0f, 100, 0);
+  config.profile.steps[1] = profileStep("step-2", 20.0f, 3600, 1000);
+  config.profile.steps[2] = profileStep("step-3", 22.0f, 100, 0);
+  return config;
+}
+
+// Starts a run and advances it to the beginning of step 2 (ramp) at 100 s.
+void startStep2(ProfileRuntimeManager &runtime, ConfigStore &store, const FermentationConfig &config) {
+  g_stored = FakeRuntimeStorage();
+  runtime.syncToConfig(config, store, kStartMs);
+  runtime.update(config, true, store, after(100));
+  TEST_ASSERT_EQUAL_INT(1, runtime.state().active_step_index);
+}
+
+// Saves `config` with only the version bumped, then reboots, and expects the same position both times.
+void assertPositionKept(ProfileRuntimeManager &runtime, ConfigStore &store, const FermentationConfig &config,
+                        uint32_t save_ms, const char *phase, const char *phase_after_reboot) {
+  TEST_ASSERT_EQUAL_STRING(phase, runtime.state().phase.c_str());
+  const int step_index = runtime.state().active_step_index;
+  const uint32_t step_s = stepElapsed(runtime, save_ms);
+  const bool hold_started = runtime.hasStepHoldStarted();
+  const uint32_t hold_s = hold_started ? holdElapsed(runtime, save_ms) : 0;
+  const float target_c = runtime.effectiveTargetC(config);
+  const bool paused = runtime.state().paused;
+  const bool waiting = runtime.state().waiting_for_manual_release;
+
+  FermentationConfig saved = config;
+  saved.version = config.version + 1;
+  runtime.syncToConfig(saved, store, save_ms, &config.profile);
+
+  TEST_ASSERT_EQUAL_INT(step_index, runtime.state().active_step_index);
+  TEST_ASSERT_EQUAL_STRING(phase, runtime.state().phase.c_str());
+  TEST_ASSERT_EQUAL_UINT32(step_s, stepElapsed(runtime, save_ms));
+  TEST_ASSERT_EQUAL_UINT32(hold_s, hold_started ? holdElapsed(runtime, save_ms) : 0);
+  TEST_ASSERT_EQUAL_FLOAT(target_c, runtime.effectiveTargetC(saved));
+  TEST_ASSERT_EQUAL(paused, runtime.state().paused);
+  TEST_ASSERT_EQUAL(waiting, runtime.state().waiting_for_manual_release);
+  TEST_ASSERT_EQUAL_UINT32(saved.version, g_stored.config_version);
+
+  ProfileRuntimeManager rebooted;
+  rebooted.syncToConfig(saved, store, kRebootMs);
+
+  TEST_ASSERT_EQUAL_INT(step_index, rebooted.state().active_step_index);
+  TEST_ASSERT_EQUAL_STRING(phase_after_reboot, rebooted.state().phase.c_str());
+  TEST_ASSERT_EQUAL_UINT32(step_s, stepElapsed(rebooted, kRebootMs));
+  TEST_ASSERT_EQUAL_UINT32(hold_s, rebooted.hasStepHoldStarted() ? holdElapsed(rebooted, kRebootMs) : 0);
+  TEST_ASSERT_EQUAL_FLOAT(target_c, rebooted.effectiveTargetC(saved));
+  TEST_ASSERT_EQUAL(paused, rebooted.state().paused);
+}
+}  // namespace
+
+void test_local_save_keeps_holding_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(1100));
+
+  assertPositionKept(runtime, store, config, after(1600), "holding", "holding");
+}
+
+void test_local_save_keeps_ramp_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(600));
+  TEST_ASSERT_EQUAL_FLOAT(19.0f, runtime.effectiveTargetC(config));
+
+  assertPositionKept(runtime, store, config, after(600), "ramping", "ramping");
+}
+
+void test_local_save_keeps_paused_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(1100));
+  TEST_ASSERT_TRUE(runtime.handleCommand(config, "profile_pause", "", store, after(1600)));
+
+  assertPositionKept(runtime, store, config, after(2000), "paused", "paused");
+}
+
+void test_local_save_keeps_faulted_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(1100));
+  runtime.update(config, false, store, after(1600));
+
+  assertPositionKept(runtime, store, config, after(2000), "faulted", "holding");
+}
+
+void test_local_save_keeps_manual_release_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  FermentationConfig config = profileRunConfig();
+  config.profile.steps[1].advance_policy = "manual_release";
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(1100));
+
+  assertPositionKept(runtime, store, config, after(1600), "waiting_manual_release", "waiting_manual_release");
+}
+
+void test_local_save_keeps_completed_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  runtime.update(config, true, store, after(1100));
+  runtime.update(config, true, store, after(4700));
+  runtime.update(config, true, store, after(4800));
+
+  assertPositionKept(runtime, store, config, after(5000), "completed", "completed");
+}
+
+void test_label_only_edit_keeps_position() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  FermentationConfig saved = config;
+  saved.version = 2;
+  saved.profile.steps[1].label = "Diacetyl rest";
+
+  runtime.syncToConfig(saved, store, after(600), &config.profile);
+
+  TEST_ASSERT_EQUAL_INT(1, runtime.state().active_step_index);
+  TEST_ASSERT_EQUAL_UINT32(500, stepElapsed(runtime, after(600)));
+}
+
+void test_changed_profile_restarts() {
+  void (*const edits[])(ProfileConfig &) = {
+      [](ProfileConfig &profile) { profile.id = "lager"; },
+      [](ProfileConfig &profile) { profile.step_count = 2; },
+      [](ProfileConfig &profile) { profile.steps[2].id = "step-3b"; },
+      [](ProfileConfig &profile) { profile.steps[1].target_c = 21.0f; },
+      [](ProfileConfig &profile) { profile.steps[1].hold_duration_s = 7200; },
+      [](ProfileConfig &profile) { profile.steps[1].ramp_duration_s = 2000; },
+      [](ProfileConfig &profile) { profile.steps[1].advance_policy = "manual_release"; },
+  };
+  for (const auto edit : edits) {
+    ProfileRuntimeManager runtime;
+    ConfigStore store;
+    const FermentationConfig config = profileRunConfig();
+    startStep2(runtime, store, config);
+    FermentationConfig saved = config;
+    saved.version = 2;
+    edit(saved.profile);
+
+    runtime.syncToConfig(saved, store, after(600), &config.profile);
+
+    TEST_ASSERT_EQUAL_INT(0, runtime.state().active_step_index);
+    TEST_ASSERT_EQUAL_UINT32(0, stepElapsed(runtime, after(600)));
+  }
+}
+
+// Covers both "Start profile" while running and a new MQTT config version.
+void test_new_version_without_previous_profile_restarts() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  config.version = 2;
+
+  runtime.syncToConfig(config, store, after(600));
+
+  TEST_ASSERT_EQUAL_INT(0, runtime.state().active_step_index);
+  TEST_ASSERT_EQUAL_UINT32(0, stepElapsed(runtime, after(600)));
+}
+
+// handleFermentationConfigMessage clears the runtime for this reason; main.cpp itself is not compiled here.
+void test_cleared_runtime_is_not_adopted_by_same_version_config() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  TEST_ASSERT_TRUE(runtime.handleCommand(config, "profile_pause", "", store, after(600)));
+  FermentationConfig changed = config;
+  changed.profile.steps[0].target_c = 5.0f;
+  changed.profile.steps[1].target_c = 5.0f;
+
+  // Without the clear, the matching version and step id adopt the paused position.
+  runtime.syncToConfig(changed, store, after(700));
+  TEST_ASSERT_EQUAL_INT(1, runtime.state().active_step_index);
+  TEST_ASSERT_TRUE(runtime.state().paused);
+
+  store.clearProfileRuntime();
+  runtime.syncToConfig(changed, store, after(800));
+
+  TEST_ASSERT_EQUAL_INT(0, runtime.state().active_step_index);
+  TEST_ASSERT_FALSE(runtime.state().paused);
+  TEST_ASSERT_EQUAL_FLOAT(5.0f, runtime.effectiveTargetC(changed));
+}
+
+void test_leaving_profile_mode_clears_runtime() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  FermentationConfig saved = config;
+  saved.version = 2;
+  saved.mode = "thermostat";
+
+  runtime.syncToConfig(saved, store, after(600), &config.profile);
+
+  TEST_ASSERT_FALSE(runtime.active());
+  TEST_ASSERT_FALSE(g_stored.present);
+}
+
+void test_failed_runtime_persist_keeps_position_in_ram() {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  const FermentationConfig config = profileRunConfig();
+  startStep2(runtime, store, config);
+  FermentationConfig saved = config;
+  saved.version = 2;
+  g_stored.fail_save = true;
+
+  runtime.syncToConfig(saved, store, after(600), &config.profile);
+
+  TEST_ASSERT_EQUAL_INT(1, runtime.state().active_step_index);
+  TEST_ASSERT_EQUAL_UINT32(500, stepElapsed(runtime, after(600)));
+}
 
 void test_primary_invalid_sensor_faults_controller() {
   ThermostatController controller;
@@ -927,6 +1237,96 @@ void test_delay_counts_from_end_of_run() {
   TEST_ASSERT_TRUE(cooling.status().on);
 }
 
+void test_control_sensor_switch_stops_run_without_demand() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  config.sensors.secondary_enabled = true;
+  FakeOutputDriver heating;
+  FakeOutputDriver cooling;
+
+  runCycle(controller, config, nominalSensors(19.4f, 20.2f), heating, cooling);
+  TEST_ASSERT_TRUE(heating.status().on);
+  config.sensors.control_sensor = "secondary";
+  runCycle(controller, config, nominalSensors(19.4f, 20.2f), heating, cooling);
+
+  TEST_ASSERT_FALSE(heating.status().on);
+  TEST_ASSERT_FALSE(cooling.status().on);
+}
+
+void test_control_sensor_switch_hands_over_with_delay() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  config.sensors.secondary_enabled = true;
+  config.thermostat.cooling_delay_s = 300;
+  const SensorSnapshot sensors = nominalSensors(19.4f, 21.0f);
+  FakeOutputDriver heating;
+  FakeOutputDriver cooling;
+
+  runCycle(controller, config, sensors, heating, cooling, 1000);
+  TEST_ASSERT_TRUE(heating.status().on);
+  config.sensors.control_sensor = "secondary";
+  runCycle(controller, config, sensors, heating, cooling, 2000);
+  TEST_ASSERT_FALSE(heating.status().on);
+  TEST_ASSERT_FALSE(cooling.status().on);
+  runCycle(controller, config, sensors, heating, cooling, 299999);
+  TEST_ASSERT_FALSE(cooling.status().on);
+  runCycle(controller, config, sensors, heating, cooling, 300000);
+  TEST_ASSERT_TRUE(cooling.status().on);
+  TEST_ASSERT_FALSE(heating.status().on);
+
+  // Without a delay the handover is one cycle, and cooling must wait for heating to confirm off.
+  ThermostatController stuck_controller;
+  config.sensors.control_sensor = "primary";
+  config.thermostat.cooling_delay_s = 0;
+  FakeOutputDriver stuck_heating;
+  FakeOutputDriver idle_cooling;
+
+  runCycle(stuck_controller, config, sensors, stuck_heating, idle_cooling);
+  stuck_heating.setFailOnFalse(true);
+  config.sensors.control_sensor = "secondary";
+  runCycle(stuck_controller, config, sensors, stuck_heating, idle_cooling);
+
+  TEST_ASSERT_EQUAL(0, idle_cooling.setStateCalls());
+  TEST_ASSERT_EQUAL_STRING("heating output shutoff failed", stuck_controller.state().fault.c_str());
+}
+
+void test_control_sensor_switch_to_missing_chamber_probe_faults() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  config.sensors.secondary_enabled = true;
+  SensorSnapshot sensors = nominalSensors(19.4f);
+  sensors.chamber.present = false;
+  sensors.chamber.valid = false;
+  FakeOutputDriver heating;
+  FakeOutputDriver cooling;
+
+  runCycle(controller, config, sensors, heating, cooling);
+  TEST_ASSERT_TRUE(heating.status().on);
+  config.sensors.control_sensor = "secondary";
+  runCycle(controller, config, sensors, heating, cooling);
+
+  TEST_ASSERT_EQUAL_STRING("chamber sensor missing", controller.state().fault.c_str());
+  TEST_ASSERT_FALSE(heating.status().on);
+  TEST_ASSERT_FALSE(cooling.status().on);
+}
+
+void test_manual_off_commands_nothing_far_from_setpoint() {
+  ThermostatController controller;
+  FermentationConfig config = baseConfig();
+  config.mode = "manual";
+  config.manual.output = "off";
+  FakeOutputDriver heating;
+  FakeOutputDriver cooling;
+
+  for (const float beer_c : {5.0f, 35.0f}) {
+    const ControllerState &state = runCycle(controller, config, nominalSensors(beer_c), heating, cooling);
+    TEST_ASSERT_FALSE(state.heating_command);
+    TEST_ASSERT_FALSE(state.cooling_command);
+  }
+  TEST_ASSERT_EQUAL(0, heating.setStateCalls());
+  TEST_ASSERT_EQUAL(0, cooling.setStateCalls());
+}
+
 void test_external_off_starts_delay() {
   FermentationConfig config = baseConfig();
   config.thermostat.heating_delay_s = 300;
@@ -1057,6 +1457,22 @@ int main(int argc, char **argv) {
   RUN_TEST(test_manual_to_thermostat_continues_to_setpoint);
   RUN_TEST(test_opposite_demand_hands_over);
   RUN_TEST(test_delay_counts_from_end_of_run);
+  RUN_TEST(test_local_save_keeps_holding_position);
+  RUN_TEST(test_local_save_keeps_ramp_position);
+  RUN_TEST(test_local_save_keeps_paused_position);
+  RUN_TEST(test_local_save_keeps_faulted_position);
+  RUN_TEST(test_local_save_keeps_manual_release_position);
+  RUN_TEST(test_local_save_keeps_completed_position);
+  RUN_TEST(test_label_only_edit_keeps_position);
+  RUN_TEST(test_changed_profile_restarts);
+  RUN_TEST(test_new_version_without_previous_profile_restarts);
+  RUN_TEST(test_cleared_runtime_is_not_adopted_by_same_version_config);
+  RUN_TEST(test_leaving_profile_mode_clears_runtime);
+  RUN_TEST(test_failed_runtime_persist_keeps_position_in_ram);
+  RUN_TEST(test_control_sensor_switch_stops_run_without_demand);
+  RUN_TEST(test_control_sensor_switch_hands_over_with_delay);
+  RUN_TEST(test_control_sensor_switch_to_missing_chamber_probe_faults);
+  RUN_TEST(test_manual_off_commands_nothing_far_from_setpoint);
   RUN_TEST(test_external_off_starts_delay);
   RUN_TEST(test_external_off_after_unknown_status_starts_delay);
   RUN_TEST(test_external_on_during_delay_restarts_delay);

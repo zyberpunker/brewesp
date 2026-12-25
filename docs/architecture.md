@@ -223,6 +223,8 @@ Use this split:
 - MQTT is the integration bus, not the source of truth for physical safety
 - `system_config.config_owner` selects who may write drift configuration at runtime:
   `local` on the ESP32 itself or `external` over MQTT
+- with `config_owner=local`, sensor offsets, chamber probe use, chamber limit and
+  control sensor can also be edited on the ESP's local HTTP page
 
 This matters because the ESP32 must keep operating safely even if:
 
@@ -440,7 +442,9 @@ Frequently changed process data:
 - run mode and pause/resume state
 
 This should be distributed over MQTT from the web service and cached locally in
-NVS by the ESP32.
+NVS by the ESP32. With `config_owner=local`, the sensor offsets, chamber probe
+use, control sensor and chamber limit can also be edited on the ESP's local HTTP
+page.
 
 Run modes:
 
