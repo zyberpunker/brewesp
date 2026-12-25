@@ -755,9 +755,9 @@ void test_failed_off_after_forced_stop_starts_delay() {
     // The off command reached the plug although it was never confirmed.
     rig.running().setStatus(false, true);
     rig.cycle(config, 0.6f, 600000);
-    rig.cycle(config, 0.6f, 799999);
+    rig.cycle(config, 0.6f, 899999);
     TEST_ASSERT_FALSE(rig.running().status().on);
-    rig.cycle(config, 0.6f, 800000);
+    rig.cycle(config, 0.6f, 900000);
     TEST_ASSERT_TRUE(rig.running().status().on);
   }
 }
@@ -773,13 +773,17 @@ void test_failed_off_during_sensor_fault_starts_delay() {
     SensorSnapshot stale = rig.sensors(0.6f);
     stale.beer.stale = true;
     runCycle(rig.controller, config, stale, rig.heating, rig.cooling, 400000);
+    const int running_calls = rig.running().setStateCalls();
+    rig.cycle(config, 0.6f, 450000);
+    TEST_ASSERT_EQUAL(running_calls + 1, rig.running().setStateCalls());
+    TEST_ASSERT_FALSE(rig.running().lastRequestedState());
 
     rig.running().setStatus(false, true);
-    for (const uint32_t now_ms : {500000u, 500001u, 699999u}) {
+    for (const uint32_t now_ms : {500000u, 500001u, 799999u}) {
       rig.cycle(config, 0.6f, now_ms);
       TEST_ASSERT_FALSE(rig.running().status().on);
     }
-    rig.cycle(config, 0.6f, 700000);
+    rig.cycle(config, 0.6f, 800000);
     TEST_ASSERT_TRUE(rig.running().status().on);
   }
 }
@@ -923,6 +927,93 @@ void test_delay_counts_from_end_of_run() {
   TEST_ASSERT_TRUE(cooling.status().on);
 }
 
+void test_external_off_starts_delay() {
+  FermentationConfig config = baseConfig();
+  config.thermostat.heating_delay_s = 300;
+  config.thermostat.cooling_delay_s = 300;
+  for (const bool manual : {false, true}) {
+    config.mode = manual ? "manual" : "thermostat";
+    for (const bool heating_run : {true, false}) {
+      config.manual.output = heating_run ? "heating" : "cooling";
+      const String delay_reason = String(manual ? "manual " : "") + config.manual.output + " delay active";
+      Rig rig(heating_run);
+      rig.cycle(config, 0.6f, 300000);
+      rig.cycle(config, 0.6f, 300001);
+      TEST_ASSERT_TRUE(rig.running().status().on);
+      rig.running().setStatus(false, true);
+      const int calls = rig.running().setStateCalls();
+
+      const ControllerState &state = rig.cycle(config, 0.6f, 400000);
+      TEST_ASSERT_EQUAL_STRING("output switched off externally", state.controller_reason.c_str());
+      for (const uint32_t now_ms : {400001u, 699999u}) {
+        rig.cycle(config, 0.6f, now_ms);
+        TEST_ASSERT_EQUAL_STRING(delay_reason.c_str(), state.controller_reason.c_str());
+      }
+      TEST_ASSERT_EQUAL(calls, rig.running().setStateCalls());
+      rig.cycle(config, 0.6f, 700000);
+      TEST_ASSERT_TRUE(rig.running().status().on);
+    }
+  }
+}
+
+void test_external_off_after_unknown_status_starts_delay() {
+  FermentationConfig config = baseConfig();
+  config.thermostat.heating_delay_s = 300;
+  config.thermostat.cooling_delay_s = 300;
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    rig.cycle(config, 0.6f, 300000);
+    // Shelly reports unknown as off when the reply has no output field.
+    rig.running().setStatus(false, false);
+    const int calls = rig.running().setStateCalls();
+    rig.cycle(config, 0.6f, 400000);
+    rig.cycle(config, 0.6f, 400001);
+    TEST_ASSERT_EQUAL(calls, rig.running().setStateCalls());
+    rig.running().setStatus(false, true);
+    rig.cycle(config, 0.6f, 500000);
+    rig.cycle(config, 0.6f, 799999);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    rig.cycle(config, 0.6f, 800000);
+    TEST_ASSERT_TRUE(rig.running().status().on);
+  }
+}
+
+void test_external_on_during_delay_restarts_delay() {
+  FermentationConfig config = baseConfig();
+  config.thermostat.heating_delay_s = 300;
+  config.thermostat.cooling_delay_s = 300;
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    rig.cycle(config, 0.6f, 300000);
+    rig.running().setStatus(false, true);
+    rig.cycle(config, 0.6f, 400000);
+    rig.running().setStatus(true, true);
+    rig.cycle(config, 0.6f, 500000);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    rig.cycle(config, 0.6f, 799999);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    rig.cycle(config, 0.6f, 800000);
+    TEST_ASSERT_TRUE(rig.running().status().on);
+  }
+}
+
+void test_external_off_does_not_delay_opposite_output() {
+  FermentationConfig config = baseConfig();
+  config.thermostat.heating_delay_s = 300;
+  config.thermostat.cooling_delay_s = 300;
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    rig.cycle(config, 0.6f, 300000);
+    rig.running().setStatus(false, true);
+    rig.cycle(config, 0.0f, 400000);
+    rig.cycle(config, -0.6f, 400001);
+    TEST_ASSERT_TRUE(rig.opposite().status().on);
+    rig.cycle(config, 0.6f, 500000);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    TEST_ASSERT_FALSE(rig.opposite().status().on);
+  }
+}
+
 int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_primary_invalid_sensor_faults_controller);
@@ -966,5 +1057,9 @@ int main(int argc, char **argv) {
   RUN_TEST(test_manual_to_thermostat_continues_to_setpoint);
   RUN_TEST(test_opposite_demand_hands_over);
   RUN_TEST(test_delay_counts_from_end_of_run);
+  RUN_TEST(test_external_off_starts_delay);
+  RUN_TEST(test_external_off_after_unknown_status_starts_delay);
+  RUN_TEST(test_external_on_during_delay_restarts_delay);
+  RUN_TEST(test_external_off_does_not_delay_opposite_output);
   return UNITY_END();
 }

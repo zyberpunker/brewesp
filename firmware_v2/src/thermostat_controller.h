@@ -20,7 +20,7 @@ class ThermostatController {
   const ControllerState &state() const;
 
  private:
-  void syncTrackedState(OutputDriver &heating, OutputDriver &cooling);
+  void syncTrackedState(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms);
   void forceOff(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms);
   bool switchOff(OutputDriver &output, bool &tracked_on, uint32_t &last_off_ms, const char *failure, uint32_t now_ms);
 
