@@ -21,6 +21,18 @@ const SensorSnapshot &SensorManager::snapshot() const {
   return snapshot_;
 }
 
+const FoundProbe *SensorManager::foundProbes() const {
+  return found_;
+}
+
+size_t SensorManager::foundProbeCount() const {
+  return found_count_;
+}
+
+void SensorManager::requestPoll() {
+  poll_requested_ = true;
+}
+
 void SensorManager::tick(const SystemConfig &system_config, const FermentationConfig &fermentation_config, uint32_t now_ms) {
   if (!sensors_) {
     begin(system_config.sensors.onewire_gpio);
@@ -28,11 +40,12 @@ void SensorManager::tick(const SystemConfig &system_config, const FermentationCo
 
   const uint32_t poll_interval_ms = system_config.sensors.poll_interval_s * 1000UL;
   const uint32_t stale_limit_ms = (fermentation_config.valid ? fermentation_config.alarms.sensor_stale_s : 30) * 1000UL;
-  if ((now_ms - last_poll_ms_) < poll_interval_ms) {
+  if (!poll_requested_ && (now_ms - last_poll_ms_) < poll_interval_ms) {
     resetSnapshot(now_ms, stale_limit_ms);
     return;
   }
 
+  poll_requested_ = false;
   last_poll_ms_ = now_ms;
 
   // Searched at every poll: DallasTemperature only knows the probes that were there in begin().

@@ -835,16 +835,58 @@ String localControlPage(const String &message, bool is_error) {
   page += "<button type='submit' name='action' value='activate'" + disabledAttr(!writable) + ">Save and switch to thermostat</button>";
   page += "</div></form></section>";
 
+  const String &saved_beer = g_system_config.sensors.beer_probe_rom;
+  const String &saved_chamber = g_system_config.sensors.chamber_probe_rom;
+  page += "<section><h2>Probe roles</h2>";
+  page += "<p class='help'>Set manual off first: warming a probe or saving roles can start or stop outputs. Then warm one probe by hand, wait for the next reading and open this page again: the temperature that rose shows which ROM is which. The temperatures here are raw, without offsets. An offset belongs to the role, not the probe, so check the offsets after changing roles.</p>";
+  if (saved_beer.isEmpty()) {
+    page += "<div class='banner error'>The beer probe role is not set: if the beer probe is lost, another probe without a saved role can be read as beer without a fault. Tell the probes apart as described above, then save the roles.</div>";
+  }
+  String roms[SensorManager::kMaxDevices + 2];
+  size_t rom_count = 0;
+  page += "<ul>";
+  for (size_t index = 0; index < g_sensors.foundProbeCount(); ++index) {
+    const FoundProbe &found = g_sensors.foundProbes()[index];
+    if (addProbeRom(roms, rom_count, found.rom)) {
+      const bool disconnected = isnan(found.raw_c) || found.raw_c == DEVICE_DISCONNECTED_C;
+      page += "<li><code>" + htmlEscape(found.rom) + "</code>: " +
+              (disconnected ? String("n/a") : formatFloatInput(found.raw_c, 2) + " C") + "</li>";
+    }
+  }
+  page += "</ul>";
+  // Entries from here on are saved roles whose probe is not on the bus.
+  const size_t on_bus = rom_count;
+  if (on_bus == 0) {
+    page += "<p class='meta'>No probes found.</p>";
+  }
+  addProbeRom(roms, rom_count, saved_beer);
+  addProbeRom(roms, rom_count, saved_chamber);
+  auto renderRoleSelect = [&](const char *field, const char *label, const String &saved) {
+    page += "<div><label for='" + String(field) + "'>" + label + "</label><select id='" + field + "' name='" + field + "'" +
+            disabledAttr(!writable) + "><option value=''>Not set</option>";
+    for (size_t index = 0; index < rom_count; ++index) {
+      page += "<option value='" + htmlEscape(roms[index]) + "'" + selectedAttr(roms[index].equalsIgnoreCase(saved)) + ">" +
+              htmlEscape(roms[index]) + (index < on_bus ? "" : " (missing)") + "</option>";
+    }
+    page += "</select></div>";
+  };
+  page += "<form method='post' action='/probes/save'><div class='grid'>";
+  renderRoleSelect("beer_probe_rom", "Beer probe ROM", saved_beer);
+  renderRoleSelect("chamber_probe_rom", "Chamber probe ROM", saved_chamber);
+  page += "</div><div class='button-row'><button type='submit'" + disabledAttr(!writable) + ">Save probe roles</button></div></form></section>";
+
   const SensorControlConfig &sensors = g_fermentation_config.sensors;
   page += "<section><h2>Sensor settings</h2>";
   page += "<p class='help'>Offsets apply at the next sensor reading. The chamber limit is how far from the setpoint the chamber may be before heating or cooling is blocked. It only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection.</p>";
-  page += "<p class='help'>Warm one probe by hand to check which one is beer and which is chamber: until probe ROMs are saved, the chamber probe can take the place of a lost beer probe.</p>";
   if (sensors.secondary_enabled && probeStatusLabel(snapshot.chamber) != "ok") {
     page += "<div class='banner error'>Chamber probe is " + probeStatusLabel(snapshot.chamber) + ": " +
             (sensors.control_sensor == "secondary"
                  ? String("it is the control probe, so outputs stay off. Check the probe and its cable.")
                  : "in thermostat and profile mode the chamber limit is dropped about " + String(g_fermentation_config.alarms.sensor_stale_s) +
-                       " s after the last good reading, or at once after a restart, and a blocked output can then start. Check both probes and their cables: a lost beer probe can also show up here.") +
+                       " s after the last good reading, or at once after a restart, and a blocked output can then start. " +
+                       (saved_beer.isEmpty() && saved_chamber.isEmpty()
+                            ? "Check both probes and their cables: a lost beer probe can also show up here."
+                            : "Check the probe and its cable.")) +
             "</div>";
   }
   page += "<form method='post' action='/sensors/save'><div class='grid'>";
@@ -1157,6 +1199,50 @@ void handleLocalSensorSaveForm() {
   g_local_server.send(200, "text/html", localControlPage(localSettingsSaveSuccessMessage("Sensor settings saved."), false));
 }
 
+bool saveLocalProbeRoles(String &error) {
+  if (!localConfigWritable()) {
+    error = "local probe role editing requires config_owner=local";
+    return false;
+  }
+  // A missing field must not read as "Not set".
+  if (!g_local_server.hasArg("beer_probe_rom") || !g_local_server.hasArg("chamber_probe_rom")) {
+    error = "beer_probe_rom and chamber_probe_rom are both required";
+    return false;
+  }
+
+  SystemConfig updated = g_system_config;
+  updated.sensors.beer_probe_rom = g_local_server.arg("beer_probe_rom");
+  updated.sensors.chamber_probe_rom = g_local_server.arg("chamber_probe_rom");
+  if (!validateProbeRoles(updated.sensors.beer_probe_rom, updated.sensors.chamber_probe_rom, g_sensors.foundProbes(),
+                          g_sensors.foundProbeCount(), g_system_config.sensors.beer_probe_rom,
+                          g_system_config.sensors.chamber_probe_rom, error)) {
+    return false;
+  }
+  if (!g_store.saveSystemConfig(updated)) {
+    error = "failed to persist system_config";
+    return false;
+  }
+  g_system_config = updated;
+  g_state_dirty = true;
+  Serial.printf("Saved local probe roles beer=%s chamber=%s\n", updated.sensors.beer_probe_rom.c_str(),
+                updated.sensors.chamber_probe_rom.c_str());
+
+  // Read now, so this response and the next control cycle get the readings of the new roles.
+  g_sensors.requestPoll();
+  g_sensors.tick(g_system_config, g_fermentation_config, millis());
+  return true;
+}
+
+void handleLocalProbeSaveForm() {
+  String error;
+  if (!saveLocalProbeRoles(error)) {
+    g_local_server.send(409, "text/html", localControlPage(error, true));
+    return;
+  }
+
+  g_local_server.send(200, "text/html", localControlPage(localSettingsSaveSuccessMessage("Probe roles saved."), false));
+}
+
 void handleLocalThermostatSaveForm() {
   String error;
   FermentationConfig candidate;
@@ -1201,6 +1287,7 @@ void beginLocalControlServer() {
   g_local_server.on("/control-owner", HTTP_POST, handleLocalControlOwnerForm);
   g_local_server.on("/manual-output", HTTP_POST, handleLocalManualControlForm);
   g_local_server.on("/thermostat/save", HTTP_POST, handleLocalThermostatSaveForm);
+  g_local_server.on("/probes/save", HTTP_POST, handleLocalProbeSaveForm);
   g_local_server.on("/sensors/save", HTTP_POST, handleLocalSensorSaveForm);
   g_local_server.on("/profile/save", HTTP_POST, handleLocalProfileSaveForm);
   g_local_server.on("/profile/command", HTTP_POST, handleLocalProfileCommandForm);

@@ -39,3 +39,38 @@ inline ProbeRoleSelection selectProbeRoles(const FoundProbe *found, size_t count
   }
   return roles;
 }
+
+// For the local page's lists: adds a non-empty rom unless it is already there in any case.
+inline bool addProbeRom(String *roms, size_t &count, const String &rom) {
+  if (rom.isEmpty()) {
+    return false;
+  }
+  for (size_t index = 0; index < count; ++index) {
+    if (roms[index].equalsIgnoreCase(rom)) {
+      return false;
+    }
+  }
+  roms[count++] = rom;
+  return true;
+}
+
+inline bool validateProbeRoles(const String &beer, const String &chamber, const FoundProbe *found, size_t count,
+                               const String &saved_beer, const String &saved_chamber, String &error) {
+  if (!beer.isEmpty() && beer.equalsIgnoreCase(chamber)) {
+    error = "beer and chamber cannot use the same probe";
+    return false;
+  }
+  // A saved probe may be away, so that saving while it is loose keeps its role.
+  const auto known = [&](const String &rom) {
+    bool match = rom.isEmpty() || rom.equalsIgnoreCase(saved_beer) || rom.equalsIgnoreCase(saved_chamber);
+    for (size_t index = 0; !match && index < count; ++index) {
+      match = rom.equalsIgnoreCase(found[index].rom);
+    }
+    return match;
+  };
+  if (!known(beer) || !known(chamber)) {
+    error = "unknown probe ROM, reload the page and choose again";
+    return false;
+  }
+  return true;
+}

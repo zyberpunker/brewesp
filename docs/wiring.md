@@ -63,15 +63,18 @@ Important:
 
 ## First-time probe mapping workflow
 
-When the probes are connected for the first time:
+Use the ESP's local page; the web UI is not needed. It requires
+`config_owner=local`.
 
-1. Connect only the `beer probe`.
-2. Boot BrewESP and open the device page in the web UI.
-3. Read the `Beer probe ROM` value from the device detail sensor status view.
-4. Disconnect power and connect the `chamber probe` as well.
-5. Boot again. The chamber probe is the ROM that differs from step 3; it may be shown as the beer probe.
-6. Store these ROMs in `system_config` later so the mapping stays deterministic
-   even if probes are swapped or one probe is temporarily missing.
+1. Set manual off (`Off` under "Manual Control").
+2. Connect both probes. They are found at the next reading; open the page again.
+3. Warm one probe by hand, wait for the next reading and open the page again.
+   Under "Probe roles", the temperature that rose shows the ROM of that probe.
+4. Pick the ROM for `beer` and for `chamber` and choose "Save probe roles".
+
+The saved ROMs keep the mapping deterministic, also if the probes are swapped or
+one is temporarily missing. Switch back to thermostat or profile mode when done;
+a profile restarts from step 1.
 
 Current firmware fallback behavior for roles without a saved ROM:
 
@@ -80,7 +83,7 @@ Current firmware fallback behavior for roles without a saved ROM:
 
 That is fine for bring-up, but explicit ROM mapping is the correct end state.
 
-Probes connected while the ESP is running are found at the next reading. Without saved roles the first probe becomes `beer` at once, control can start, and the roles can swap when the second probe is connected, so set manual off before connecting probes.
+Without saved roles the first probe becomes `beer` at once, control can start, and the roles can swap when the second probe is connected, which is why manual off comes first.
 
 ### Optional service/recovery button
 
