@@ -72,6 +72,10 @@ Use the ESP's local page; the web UI is not needed. It requires
    Under "Probe roles", the temperature that rose shows the ROM of that probe.
 4. Pick the ROM for `beer` and for `chamber` and choose "Save probe roles".
 
+Warming a probe or saving roles can start or stop outputs, so keep manual off
+until you are done, also when you change roles later. Offsets belong to the role,
+not the probe: check them after changing roles.
+
 The saved ROMs keep the mapping deterministic, also if the probes are swapped or
 one is temporarily missing. Switch back to thermostat or profile mode when done;
 a profile restarts from step 1.
