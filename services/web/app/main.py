@@ -732,8 +732,8 @@ def _validate_v2_payload(payload: dict) -> None:
     sensor_stale_s = _require_int(
         alarms, "sensor_stale_s", error_field="alarms.sensor_stale_s"
     )
-    if sensor_stale_s < 1 or sensor_stale_s > 600:
-        raise ValueError("alarms.sensor_stale_s must be between 1 and 600")
+    if sensor_stale_s < 5 or sensor_stale_s > 300:
+        raise ValueError("alarms.sensor_stale_s must be between 5 and 300")
 
     if secondary_enabled:
         secondary_offset_c = _require_float(

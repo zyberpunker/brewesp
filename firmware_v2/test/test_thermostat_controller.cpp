@@ -170,6 +170,16 @@ void test_stale_primary_sensor_faults_controller() {
   TEST_ASSERT_EQUAL_STRING("beer sensor stale", state.fault.c_str());
 }
 
+void test_sensor_stale_limit_is_clamped_to_supported_range() {
+  TEST_ASSERT_EQUAL_UINT32(5U, clampSensorStaleS(0U));
+  TEST_ASSERT_EQUAL_UINT32(5U, clampSensorStaleS(4U));
+  TEST_ASSERT_EQUAL_UINT32(5U, clampSensorStaleS(5U));
+  TEST_ASSERT_EQUAL_UINT32(300U, clampSensorStaleS(300U));
+  TEST_ASSERT_EQUAL_UINT32(300U, clampSensorStaleS(301U));
+  TEST_ASSERT_EQUAL_UINT32(300U, clampSensorStaleS(4294968U));
+  TEST_ASSERT_EQUAL_UINT32(300U, clampSensorStaleS(4294967295U));
+}
+
 void test_secondary_control_sensor_is_used_when_enabled() {
   ThermostatController controller;
   FermentationConfig config = baseConfig();
@@ -927,6 +937,7 @@ int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_primary_invalid_sensor_faults_controller);
   RUN_TEST(test_stale_primary_sensor_faults_controller);
+  RUN_TEST(test_sensor_stale_limit_is_clamped_to_supported_range);
   RUN_TEST(test_secondary_control_sensor_is_used_when_enabled);
   RUN_TEST(test_secondary_control_setting_falls_back_to_primary_when_disabled);
   RUN_TEST(test_manual_mode_respects_heating_delay);

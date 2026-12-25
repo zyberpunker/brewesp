@@ -112,6 +112,16 @@ struct SensorControlConfig {
   String control_sensor = "primary";
 };
 
+constexpr uint32_t kMinSensorStaleS = 5;
+constexpr uint32_t kMaxSensorStaleS = 300;
+
+inline uint32_t clampSensorStaleS(uint32_t value) {
+  if (value < kMinSensorStaleS) {
+    return kMinSensorStaleS;
+  }
+  return value > kMaxSensorStaleS ? kMaxSensorStaleS : value;
+}
+
 struct AlarmConfig {
   float deviation_c = 2.0f;
   uint32_t sensor_stale_s = 30;

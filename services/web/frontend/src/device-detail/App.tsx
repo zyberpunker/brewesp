@@ -309,9 +309,9 @@ function parseSettingsDraft(draft: DeviceSettingsDraft) {
     };
   }
 
-  if (sensorStale < 1 || sensorStale > 600) {
+  if (sensorStale < 5 || sensorStale > 300) {
     return {
-      error: "Sensor stale timeout must be between 1 and 600 seconds.",
+      error: "Sensor stale timeout must be between 5 and 300 seconds.",
       values: null,
     };
   }
@@ -2640,8 +2640,8 @@ export function DeviceDetailApp({
                       <input
                         className="min-h-11 rounded-[18px] border border-black/8 bg-white/80 px-4 text-[var(--ink)] outline-none transition focus:border-[var(--accent)]"
                         type="number"
-                        min="1"
-                        max="600"
+                        min="5"
+                        max="300"
                         step="1"
                         value={settingsDraft.sensor_stale_s}
                         onChange={(event) =>

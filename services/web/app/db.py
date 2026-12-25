@@ -50,6 +50,9 @@ def _apply_bootstrap_migrations() -> None:
             "ALTER TABLE device_fermentation_configs ADD COLUMN IF NOT EXISTS sensor_stale_s INTEGER DEFAULT 30",
             "ALTER TABLE device_fermentation_configs ADD COLUMN IF NOT EXISTS manual_output VARCHAR(24) DEFAULT 'off'",
             "ALTER TABLE device_fermentation_configs ADD COLUMN IF NOT EXISTS profile_plan JSONB",
+            # Values saved under the old 1-600 range would otherwise block every later save.
+            "UPDATE device_fermentation_configs SET sensor_stale_s = LEAST(GREATEST(sensor_stale_s, 5), 300) "
+            "WHERE sensor_stale_s < 5 OR sensor_stale_s > 300",
         ):
             connection.execute(text(statement))
 
