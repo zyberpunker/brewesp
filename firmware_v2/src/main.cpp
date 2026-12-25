@@ -371,8 +371,8 @@ bool controlSensorOperational(const SensorSnapshot &snapshot, const Fermentation
   return probe.present && probe.valid && !probe.stale;
 }
 
-void syncProfileRuntime() {
-  g_profile_runtime.syncToConfig(g_fermentation_config, g_store, millis());
+void syncProfileRuntime(const ProfileConfig *previous_profile = nullptr) {
+  g_profile_runtime.syncToConfig(g_fermentation_config, g_store, millis(), previous_profile);
 }
 
 void ensureOutputs() {
@@ -397,7 +397,8 @@ void publishStateIfConnected() {
   }
 }
 
-bool saveLocalFermentationConfig(const FermentationConfig &candidate, const char *source, String &error) {
+bool saveLocalFermentationConfig(const FermentationConfig &candidate, const char *source, String &error,
+                                 bool restart_profile = false) {
   if (!localConfigWritable()) {
     error = "local config editing requires config_owner=local";
     return false;
@@ -416,7 +417,7 @@ bool saveLocalFermentationConfig(const FermentationConfig &candidate, const char
     return false;
   }
 
-  syncProfileRuntime();
+  syncProfileRuntime(restart_profile ? nullptr : &previous.profile);
   g_state_dirty = true;
   Serial.printf("Saved local fermentation_config via %s version=%lu mode=%s profile_steps=%u\n", source,
                 static_cast<unsigned long>(g_fermentation_config.version), g_fermentation_config.mode.c_str(),
@@ -452,6 +453,14 @@ bool saveLocalManualOutputSelection(const String &requested_output, String &erro
   return saveLocalFermentationConfig(candidate, "local_http_manual_control", error);
 }
 
+// A first save must not start automatic control on defaults nobody has chosen.
+void keepControlOffOnFirstSave(FermentationConfig &candidate) {
+  if (!g_fermentation_config.valid) {
+    candidate.mode = "manual";
+    candidate.manual.output = "off";
+  }
+}
+
 bool buildLocalThermostatCandidateFromForm(FermentationConfig &candidate, bool activate_mode, String &error) {
   candidate = g_fermentation_config;
   candidate.schema_version = 2;
@@ -485,8 +494,39 @@ bool buildLocalThermostatCandidateFromForm(FermentationConfig &candidate, bool a
 
   if (activate_mode) {
     candidate.mode = "thermostat";
+  } else {
+    keepControlOffOnFirstSave(candidate);
   }
 
+  return validateFermentationConfig(candidate, g_system_config.device_id, error);
+}
+
+bool buildLocalSensorCandidateFromForm(FermentationConfig &candidate, String &error) {
+  candidate = g_fermentation_config;
+  candidate.schema_version = 2;
+  candidate.device_id = g_system_config.device_id;
+  candidate.version = nextLocalConfigVersion();
+  SensorControlConfig &sensors = candidate.sensors;
+
+  if (!parseStrictFloat(g_local_server.arg("primary_offset_c"), sensors.primary_offset_c) ||
+      sensors.primary_offset_c < -5.0f || sensors.primary_offset_c > 5.0f) {
+    error = "beer probe offset must be a number between -5 and 5 C";
+    return false;
+  }
+  if (!parseStrictFloat(g_local_server.arg("secondary_offset_c"), sensors.secondary_offset_c) ||
+      sensors.secondary_offset_c < -5.0f || sensors.secondary_offset_c > 5.0f) {
+    error = "chamber probe offset must be a number between -5 and 5 C";
+    return false;
+  }
+  if (!parseStrictFloat(g_local_server.arg("secondary_limit_hysteresis_c"), sensors.secondary_limit_hysteresis_c) ||
+      sensors.secondary_limit_hysteresis_c < 0.1f || sensors.secondary_limit_hysteresis_c > 25.0f) {
+    error = "chamber limit must be a number between 0.1 and 25 C";
+    return false;
+  }
+  sensors.secondary_enabled = g_local_server.hasArg("secondary_enabled");
+  sensors.control_sensor = g_local_server.arg("control_sensor");
+
+  keepControlOffOnFirstSave(candidate);
   return validateFermentationConfig(candidate, g_system_config.device_id, error);
 }
 
@@ -567,6 +607,7 @@ bool buildLocalProfileCandidateFromForm(FermentationConfig &candidate, String &e
     return false;
   }
 
+  keepControlOffOnFirstSave(candidate);
   return validateFermentationConfig(candidate, g_system_config.device_id, error);
 }
 
@@ -599,6 +640,13 @@ String localManualControlSuccessMessage(const String &output) {
   return "Manual mode saved with outputs off.";
 }
 
+String localSettingsSaveSuccessMessage(const String &message) {
+  if (g_fermentation_config.mode == "manual" && g_fermentation_config.manual.output == "off") {
+    return message + " Control is off until you choose Save and switch to thermostat, Start profile or a manual output.";
+  }
+  return message;
+}
+
 bool applyLocalProfileCommand(const String &command, String &error) {
   if (!localConfigWritable()) {
     error = "local profile commands require config_owner=local";
@@ -615,7 +663,7 @@ bool applyLocalProfileCommand(const String &command, String &error) {
     candidate.device_id = g_system_config.device_id;
     candidate.mode = "profile";
     candidate.version = nextLocalConfigVersion();
-    return saveLocalFermentationConfig(candidate, "local_http_profile_start", error);
+    return saveLocalFermentationConfig(candidate, "local_http_profile_start", error, true);
   }
 
   if (command != "profile_pause" && command != "profile_resume" && command != "profile_release_hold" &&
@@ -786,6 +834,30 @@ String localControlPage(const String &message, bool is_error) {
   page += "<button type='submit' name='action' value='save'" + disabledAttr(!writable) + ">Save thermostat settings</button>";
   page += "<button type='submit' name='action' value='activate'" + disabledAttr(!writable) + ">Save and switch to thermostat</button>";
   page += "</div></form></section>";
+
+  const SensorControlConfig &sensors = g_fermentation_config.sensors;
+  page += "<section><h2>Sensor settings</h2>";
+  page += "<p class='help'>Offsets apply at the next sensor reading. The chamber limit is how far from the setpoint the chamber may be before heating or cooling is blocked. It only works in thermostat and profile mode when the beer probe controls, not in manual mode, and it is not overheating protection.</p>";
+  page += "<p class='help'>Warm one probe by hand to check which one is beer and which is chamber: if the beer probe is lost, the chamber probe can take its place. Restart the ESP after connecting a probe.</p>";
+  if (sensors.secondary_enabled && probeStatusLabel(snapshot.chamber) != "ok") {
+    page += "<div class='banner error'>Chamber probe is " + probeStatusLabel(snapshot.chamber) +
+            ": the chamber limit is not applied, and outputs stay off if it is the control probe.</div>";
+  }
+  page += "<form method='post' action='/sensors/save'><div class='grid'>";
+  page += "<div><label for='primary_offset_c'>Beer probe offset (C)</label><input id='primary_offset_c' name='primary_offset_c' type='number' min='-5' max='5' step='0.01' value='" +
+          htmlEscape(formatFloatInput(sensors.primary_offset_c, 2)) + "'" + disabledAttr(!writable) + "></div>";
+  page += "<div><label for='secondary_offset_c'>Chamber probe offset (C)</label><input id='secondary_offset_c' name='secondary_offset_c' type='number' min='-5' max='5' step='0.01' value='" +
+          htmlEscape(formatFloatInput(sensors.secondary_offset_c, 2)) + "'" + disabledAttr(!writable) + "></div>";
+  page += "<div><label for='secondary_limit_hysteresis_c'>Chamber limit (C)</label><input id='secondary_limit_hysteresis_c' name='secondary_limit_hysteresis_c' type='number' min='0.1' max='25' step='0.01' value='" +
+          htmlEscape(formatFloatInput(sensors.secondary_limit_hysteresis_c, 2)) + "'" + disabledAttr(!writable) + "></div>";
+  page += "<div><label for='control_sensor'>Control sensor</label><select id='control_sensor' name='control_sensor'" +
+          disabledAttr(!writable) + ">";
+  page += "<option value='primary'" + selectedAttr(sensors.control_sensor != "secondary") + ">primary (beer probe)</option>";
+  page += "<option value='secondary'" + selectedAttr(sensors.control_sensor == "secondary") +
+          ">secondary (chamber probe)</option></select></div></div>";
+  page += "<label class='step-toggle'><input type='checkbox' name='secondary_enabled' value='1'" +
+          checkedAttr(sensors.secondary_enabled) + disabledAttr(!writable) + ">Use chamber probe</label>";
+  page += "<div class='button-row'><button type='submit'" + disabledAttr(!writable) + ">Save sensor settings</button></div></form></section>";
 
   page += "<section><h2>Profile Editor</h2>";
   if (!writable) {
@@ -1066,7 +1138,19 @@ void handleLocalProfileSaveForm() {
     return;
   }
 
-  g_local_server.send(200, "text/html", localControlPage("Local profile saved.", false));
+  g_local_server.send(200, "text/html", localControlPage(localSettingsSaveSuccessMessage("Local profile saved."), false));
+}
+
+void handleLocalSensorSaveForm() {
+  String error;
+  FermentationConfig candidate;
+  if (!buildLocalSensorCandidateFromForm(candidate, error) ||
+      !saveLocalFermentationConfig(candidate, "local_http_sensor_save", error)) {
+    g_local_server.send(409, "text/html", localControlPage(error, true));
+    return;
+  }
+
+  g_local_server.send(200, "text/html", localControlPage(localSettingsSaveSuccessMessage("Sensor settings saved."), false));
 }
 
 void handleLocalThermostatSaveForm() {
@@ -1081,8 +1165,8 @@ void handleLocalThermostatSaveForm() {
   }
 
   g_local_server.send(200, "text/html",
-                      localControlPage(activate_mode ? "Thermostat settings saved and thermostat mode activated."
-                                                     : "Thermostat settings saved.",
+                      localControlPage(activate_mode ? String("Thermostat settings saved and thermostat mode activated.")
+                                                     : localSettingsSaveSuccessMessage("Thermostat settings saved."),
                                        false));
 }
 
@@ -1113,6 +1197,7 @@ void beginLocalControlServer() {
   g_local_server.on("/control-owner", HTTP_POST, handleLocalControlOwnerForm);
   g_local_server.on("/manual-output", HTTP_POST, handleLocalManualControlForm);
   g_local_server.on("/thermostat/save", HTTP_POST, handleLocalThermostatSaveForm);
+  g_local_server.on("/sensors/save", HTTP_POST, handleLocalSensorSaveForm);
   g_local_server.on("/profile/save", HTTP_POST, handleLocalProfileSaveForm);
   g_local_server.on("/profile/command", HTTP_POST, handleLocalProfileCommandForm);
   g_local_server.on("/api/runtime/state", HTTP_GET, sendLocalRuntimeState);
@@ -1393,6 +1478,8 @@ void handleFermentationConfigMessage(const String &payload) {
     return;
   }
   g_fermentation_config = candidate;
+  // MQTT versions are independent of local ones, so a matching number must not adopt the stored position.
+  g_store.clearProfileRuntime();
   g_store.saveFermentationConfig(g_fermentation_config);
   syncProfileRuntime();
   publishConfigApplied("ok", candidate.version, candidate.version, "");

@@ -5,7 +5,8 @@
 
 class ProfileRuntimeManager {
  public:
-  bool syncToConfig(const FermentationConfig &config, ConfigStore &store, uint32_t now_ms);
+  bool syncToConfig(const FermentationConfig &config, ConfigStore &store, uint32_t now_ms,
+                    const ProfileConfig *previous_profile = nullptr);
   bool update(const FermentationConfig &config, bool allow_progress, ConfigStore &store, uint32_t now_ms);
   bool handleCommand(FermentationConfig &config, const String &command, const String &step_id, ConfigStore &store,
                      uint32_t now_ms);
