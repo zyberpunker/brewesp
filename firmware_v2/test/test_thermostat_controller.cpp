@@ -144,7 +144,7 @@ struct Rig {
 #include "../src/thermostat_controller.cpp"
 
 // Fake NVS for the profile runtime. Simplified from config_store.cpp: it has the version check and adds running time
-// on save, but omits the signed millis guard and the size limit.
+// on save with the same signed millis guard, but omits the size limit.
 namespace {
 struct FakeRuntimeStorage {
   bool present = false;
@@ -173,10 +173,11 @@ bool ConfigStore::saveProfileRuntime(uint32_t config_version, const ProfileRunti
   }
   const bool timers_running = !runtime.paused && runtime.phase != "faulted" && runtime.phase != "completed";
   ProfileRuntimeState stored = runtime;
-  if (timers_running && runtime.step_started_ms != 0) {
+  if (timers_running && runtime.step_started_ms != 0 && static_cast<int32_t>(now_ms - runtime.step_started_ms) >= 0) {
     stored.step_base_elapsed_s += (now_ms - runtime.step_started_ms) / 1000UL;
   }
-  if (timers_running && runtime.step_hold_started_ms != 0) {
+  if (timers_running && runtime.step_hold_started_ms != 0 &&
+      static_cast<int32_t>(now_ms - runtime.step_hold_started_ms) >= 0) {
     stored.hold_base_elapsed_s += (now_ms - runtime.step_hold_started_ms) / 1000UL;
   }
   stored.step_started_ms = 0;
@@ -449,6 +450,192 @@ void test_failed_runtime_persist_keeps_position_in_ram() {
 
   TEST_ASSERT_EQUAL_INT(1, runtime.state().active_step_index);
   TEST_ASSERT_EQUAL_UINT32(500, stepElapsed(runtime, after(600)));
+}
+
+namespace {
+constexpr uint64_t kHourMs = 3600000ULL;
+constexpr uint64_t kDayMs = 24 * kHourMs;
+constexpr uint32_t kDayS = 86400;
+
+// millis() is the low 32 bits of this clock. Ticks are an hour apart to keep the suite fast.
+struct LongRun {
+  ProfileRuntimeManager runtime;
+  ConfigStore store;
+  FermentationConfig config;
+  uint64_t clock_ms;
+
+  explicit LongRun(const FermentationConfig &run_config, uint64_t start_ms = kStartMs)
+      : config(run_config), clock_ms(start_ms) {
+    g_stored = FakeRuntimeStorage();
+    runtime.syncToConfig(config, store, now());
+  }
+  uint32_t now() const {
+    return static_cast<uint32_t>(clock_ms);
+  }
+  bool tick(uint64_t duration_ms, bool allow_progress = true) {
+    clock_ms += duration_ms;
+    return runtime.update(config, allow_progress, store, now());
+  }
+  void runFor(uint64_t duration_ms, bool allow_progress = true) {
+    for (const uint64_t end_ms = clock_ms + duration_ms; clock_ms < end_ms;) {
+      tick(end_ms - clock_ms < kHourMs ? end_ms - clock_ms : kHourMs, allow_progress);
+    }
+  }
+  void command(const char *name, const char *step_id = "") {
+    TEST_ASSERT_TRUE(runtime.handleCommand(config, name, step_id, store, now()));
+  }
+  void reboot() {
+    runtime = ProfileRuntimeManager();
+    clock_ms = kRebootMs;
+    runtime.syncToConfig(config, store, now());
+  }
+};
+
+// One step that waits for release, so its timers run without limit.
+FermentationConfig manualHoldConfig() {
+  FermentationConfig config = profileRunConfig();
+  config.profile.step_count = 1;
+  config.profile.steps[0].advance_policy = "manual_release";
+  return config;
+}
+
+// 18 C, then a 24 h ramp to 2 C that waits for release.
+FermentationConfig coldCrashConfig() {
+  FermentationConfig config = profileRunConfig();
+  config.profile.step_count = 2;
+  config.profile.steps[1] = profileStep("step-2", 2.0f, 0, kDayS);
+  config.profile.steps[1].advance_policy = "manual_release";
+  return config;
+}
+
+// Saved elapsed seconds of the step and the hold.
+void assertSaved(uint32_t step_s, uint32_t hold_s) {
+  TEST_ASSERT_EQUAL_UINT32(step_s, g_stored.runtime.step_base_elapsed_s);
+  TEST_ASSERT_EQUAL_UINT32(hold_s, g_stored.runtime.hold_base_elapsed_s);
+}
+
+void assertPosition(const LongRun &run, int step_index, const char *phase, float target_c) {
+  TEST_ASSERT_EQUAL_INT(step_index, run.runtime.state().active_step_index);
+  TEST_ASSERT_EQUAL_STRING(phase, run.runtime.state().phase.c_str());
+  TEST_ASSERT_EQUAL_FLOAT(target_c, run.runtime.effectiveTargetC(run.config));
+}
+}  // namespace
+
+void test_long_manual_hold_after_ramp_keeps_target() {
+  LongRun run(coldCrashConfig());
+  run.command("profile_jump_to_step", "step-2");
+  run.runFor(kDayMs);
+  for (uint32_t hours = 25; hours <= 51 * 24; ++hours) {
+    run.tick(kHourMs);
+    assertPosition(run, 1, "waiting_manual_release", 2.0f);
+    assertSaved(hours * 3600, (hours - 24) * 3600);
+  }
+}
+
+void test_long_auto_holds_advance_and_complete_on_time() {
+  FermentationConfig config = profileRunConfig();
+  config.profile.steps[1] = profileStep("step-2", 2.0f, 30 * kDayS, kDayS);
+  config.profile.steps[2] = profileStep("step-3", 4.0f, 30 * kDayS, 0);
+  LongRun run(config);
+  run.command("profile_jump_to_step", "step-2");
+
+  run.runFor(kDayMs);
+  run.runFor(30 * kDayMs - 1000);
+  assertPosition(run, 1, "holding", 2.0f);
+  assertSaved(31 * kDayS - 1, 30 * kDayS - 1);
+  run.runFor(1000);
+  assertPosition(run, 2, "holding", 4.0f);
+
+  run.runFor(30 * kDayMs);
+  assertPosition(run, 2, "completed", 4.0f);
+  assertSaved(30 * kDayS, 30 * kDayS);
+  run.runFor(kDayMs);
+  assertSaved(30 * kDayS, 30 * kDayS);
+}
+
+void test_long_run_keeps_sub_second_remainder() {
+  LongRun run(manualHoldConfig());
+  while (run.clock_ms < kStartMs + 26 * kDayMs) {
+    run.tick(kHourMs + 999);
+    const uint32_t elapsed_s = static_cast<uint32_t>((run.clock_ms - kStartMs) / 1000);
+    assertSaved(elapsed_s, elapsed_s);
+  }
+}
+
+// Both timers start one hour before millis() wraps, so moving them forward at the wrap would give exactly 0.
+void test_long_run_survives_start_landing_on_zero() {
+  LongRun run(manualHoldConfig(), 0x100000000ULL - kHourMs);
+  for (uint32_t hours = 1; hours <= 26 * 24; ++hours) {
+    run.tick(kHourMs);
+    assertSaved(hours * 3600, hours * 3600);
+  }
+}
+
+void test_long_run_survives_reboot() {
+  LongRun run(coldCrashConfig());
+  run.command("profile_jump_to_step", "step-2");
+  run.runFor(30 * kDayMs);
+
+  run.reboot();
+
+  assertPosition(run, 1, "waiting_manual_release", 2.0f);
+  run.runFor(kDayMs);
+  assertPosition(run, 1, "waiting_manual_release", 2.0f);
+  assertSaved(31 * kDayS, 30 * kDayS);
+}
+
+void test_long_run_timers_stand_still_while_paused_or_faulted() {
+  LongRun run(manualHoldConfig());
+  run.runFor(26 * kDayMs);
+  assertSaved(26 * kDayS, 26 * kDayS);
+
+  run.command("profile_pause");
+  run.runFor(30 * kDayMs);
+  assertSaved(26 * kDayS, 26 * kDayS);
+  run.command("profile_resume");
+  run.runFor(kDayMs);
+  assertSaved(27 * kDayS, 27 * kDayS);
+
+  // The first faulted tick still counts the hour before it; the recovery tick counts nothing.
+  run.runFor(30 * kDayMs, false);
+  assertSaved(27 * kDayS + 3600, 27 * kDayS + 3600);
+  run.runFor(kDayMs);
+  assertSaved(28 * kDayS, 28 * kDayS);
+
+  run.command("profile_pause");
+  run.runFor(30 * kDayMs, false);
+  run.runFor(kDayMs);
+  assertPosition(run, 0, "paused", 18.0f);
+  assertSaved(28 * kDayS, 28 * kDayS);
+  run.command("profile_resume");
+  run.runFor(kDayMs);
+  assertSaved(29 * kDayS, 29 * kDayS);
+}
+
+// Older firmware saved only the elapsed seconds; the start fields are never stored.
+void test_long_run_restores_runtime_saved_by_older_firmware() {
+  LongRun run(manualHoldConfig());
+  g_stored.runtime.step_base_elapsed_s = 20 * kDayS;
+  g_stored.runtime.hold_base_elapsed_s = 20 * kDayS;
+
+  run.reboot();
+  run.runFor(26 * kDayMs);
+
+  assertPosition(run, 0, "waiting_manual_release", 18.0f);
+  assertSaved(46 * kDayS, 46 * kDayS);
+}
+
+void test_folding_elapsed_time_is_not_a_change() {
+  LongRun run(manualHoldConfig());
+  run.runFor(kDayMs);
+  g_stored.present = false;
+
+  TEST_ASSERT_FALSE(run.tick(1000));
+  TEST_ASSERT_EQUAL_UINT32(kDayS + 1, run.runtime.state().hold_base_elapsed_s);
+  TEST_ASSERT_FALSE(run.tick(298000));
+  TEST_ASSERT_FALSE(g_stored.present);
+  TEST_ASSERT_FALSE(run.tick(1000));
+  TEST_ASSERT_TRUE(g_stored.present);
 }
 
 void test_primary_invalid_sensor_faults_controller() {
@@ -1789,6 +1976,14 @@ int main(int argc, char **argv) {
   RUN_TEST(test_cleared_runtime_is_not_adopted_by_same_version_config);
   RUN_TEST(test_leaving_profile_mode_clears_runtime);
   RUN_TEST(test_failed_runtime_persist_keeps_position_in_ram);
+  RUN_TEST(test_long_manual_hold_after_ramp_keeps_target);
+  RUN_TEST(test_long_auto_holds_advance_and_complete_on_time);
+  RUN_TEST(test_long_run_keeps_sub_second_remainder);
+  RUN_TEST(test_long_run_survives_start_landing_on_zero);
+  RUN_TEST(test_long_run_survives_reboot);
+  RUN_TEST(test_long_run_timers_stand_still_while_paused_or_faulted);
+  RUN_TEST(test_long_run_restores_runtime_saved_by_older_firmware);
+  RUN_TEST(test_folding_elapsed_time_is_not_a_change);
   RUN_TEST(test_control_sensor_switch_stops_run_without_demand);
   RUN_TEST(test_control_sensor_switch_hands_over_with_delay);
   RUN_TEST(test_control_sensor_switch_to_missing_chamber_probe_faults);

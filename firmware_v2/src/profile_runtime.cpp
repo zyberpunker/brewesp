@@ -22,6 +22,16 @@ bool sameProfile(const ProfileConfig &a, const ProfileConfig &b) {
   }
   return true;
 }
+
+void foldTimer(uint32_t elapsed_s, uint32_t &base_s, uint32_t &started_ms) {
+  const uint32_t moved_ms = started_ms + (elapsed_s - base_s) * 1000UL;
+  // 0 means "not started", so a start that wraps to exactly 0 is moved on a later tick.
+  if (moved_ms == 0) {
+    return;
+  }
+  base_s = elapsed_s;
+  started_ms = moved_ms;
+}
 }
 
 bool ProfileRuntimeManager::syncToConfig(const FermentationConfig &config, ConfigStore &store, uint32_t now_ms,
@@ -61,6 +71,8 @@ bool ProfileRuntimeManager::update(const FermentationConfig &config, bool allow_
     reset();
     return true;
   }
+
+  foldElapsed(now_ms);
 
   const ProfileStepConfig &step = config.profile.steps[state_.active_step_index];
   const float previous_target =
@@ -374,6 +386,12 @@ void ProfileRuntimeManager::freezeTimers(uint32_t now_ms) {
   if (state_.step_hold_started_ms != 0) {
     state_.step_hold_started_ms = now_ms;
   }
+}
+
+// Keeps now_ms - started_ms far below the 2^31 ms where the signed guards above read it as negative.
+void ProfileRuntimeManager::foldElapsed(uint32_t now_ms) {
+  foldTimer(currentStepElapsedSeconds(now_ms), state_.step_base_elapsed_s, state_.step_started_ms);
+  foldTimer(currentHoldElapsedSeconds(now_ms), state_.hold_base_elapsed_s, state_.step_hold_started_ms);
 }
 
 void ProfileRuntimeManager::resumeTimers(uint32_t now_ms) {
