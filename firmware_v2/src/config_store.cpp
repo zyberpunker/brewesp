@@ -540,9 +540,8 @@ bool validateFermentationConfig(FermentationConfig &config, const String &expect
     error = "secondary control requires secondary_enabled = true";
     return false;
   }
-  if (config.alarms.sensor_stale_s < 5) {
-    config.alarms.sensor_stale_s = 5;
-  }
+  // Clamp, never reject: a rejected saved config falls back to an invalid default at boot.
+  config.alarms.sensor_stale_s = clampSensorStaleS(config.alarms.sensor_stale_s);
   if (config.mode == "manual") {
     if (config.manual.output != "off" && config.manual.output != "heating" && config.manual.output != "cooling") {
       error = "manual.output must be off, heating, or cooling";

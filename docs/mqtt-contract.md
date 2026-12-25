@@ -208,8 +208,12 @@ Additional OTA fields:
 - `fault` in `state` and `telemetry` is either `null` or a short string such as
   `beer sensor stale`, `chamber sensor missing`,
   `heating output shutoff failed`, or `cooling output shutoff failed`
-- `beer_probe_stale` and `chamber_probe_stale` indicate firmware-side stale detection;
-  the current firmware uses a fixed `30` second timeout for this fault model
+- `beer_probe_stale` and `chamber_probe_stale` indicate firmware-side stale detection.
+  In `firmware_v2` a probe is stale when its latest reading is missing or invalid, or
+  its last valid reading is older than `alarms.sensor_stale_s` (`30` seconds without a
+  valid fermentation config). When a probe disappears, one message can still show
+  `stale` as `false` while `present` and `valid` are already `false`. The legacy
+  `firmware/` tree uses a fixed `30` second timeout.
 
 `profile_runtime` is the runtime truth for an active profile. Frontends should
 use it instead of inferring progress from desired config alone.
@@ -552,6 +556,11 @@ Current implementation note:
 - the web service publishes and validates the `alarms` block
 - `firmware_v2` should use `alarms.deviation_c` and `alarms.sensor_stale_s`
   to drive local alert generation and MQTT alert topics
+- `alarms.sensor_stale_s` is an integer from `5` to `300` seconds, default `30`.
+  `firmware_v2` clamps integers outside that range to the nearest limit and still
+  reports `result: "ok"` in `config/applied`. A value that is not a non-negative
+  32-bit integer, such as a negative number, a fraction or a string, becomes `30`.
+  The web API answers `400` to an integer outside the range.
 - until the `firmware_v2` rollout is complete, some firmware builds may still
   ignore parts of the `alarms` block
 
