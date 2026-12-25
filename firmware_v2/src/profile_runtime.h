@@ -28,6 +28,7 @@ class ProfileRuntimeManager {
   uint32_t currentStepElapsedSeconds(uint32_t now_ms) const;
   uint32_t currentHoldElapsedSeconds(uint32_t now_ms) const;
   void freezeTimers(uint32_t now_ms);
+  void foldElapsed(uint32_t now_ms);
   void resumeTimers(uint32_t now_ms);
   bool matchesConfig(const FermentationConfig &config) const;
 
