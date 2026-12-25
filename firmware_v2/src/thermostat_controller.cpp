@@ -45,6 +45,9 @@ float effectiveSetpointC(const FermentationConfig &config, const ProfileRuntimeS
 const ControllerState &ThermostatController::evaluate(const FermentationConfig &config,
                                                       const ProfileRuntimeState &profile_runtime,
                                                       const SensorSnapshot &sensors, uint32_t now_ms) {
+  // Both are needed: *_on_ alone adopts a plug that was on at boot, the command alone retries a failed start.
+  const bool heating_running = state_.heating_command && heating_on_;
+  const bool cooling_running = state_.cooling_command && cooling_on_;
   state_ = ControllerState();
 
   if (!config.valid) {
@@ -100,8 +103,9 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
   const float setpoint = effectiveSetpointC(config, profile_runtime);
   const float hysteresis = config.thermostat.hysteresis_c;
   const float control_temp = control_probe->adjusted_c;
-  bool heating_demand = control_temp < (setpoint - hysteresis);
-  bool cooling_demand = control_temp > (setpoint + hysteresis);
+  // Start outside the band, run until the setpoint is reached.
+  bool heating_demand = control_temp < (heating_running ? setpoint : setpoint - hysteresis);
+  bool cooling_demand = control_temp > (cooling_running ? setpoint : setpoint + hysteresis);
   bool heating_blocked = false;
   bool cooling_blocked = false;
 
@@ -123,7 +127,7 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
     if ((now_ms - heating_last_off_ms_) >= config.thermostat.heating_delay_s * 1000UL) {
       state_.heating_command = true;
       state_.controller_state = "heating";
-      state_.controller_reason = "below setpoint band";
+      state_.controller_reason = "heating to setpoint";
     } else {
       state_.controller_reason = "heating delay active";
     }
@@ -135,7 +139,7 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
     if ((now_ms - cooling_last_off_ms_) >= config.thermostat.cooling_delay_s * 1000UL) {
       state_.cooling_command = true;
       state_.controller_state = "cooling";
-      state_.controller_reason = "above setpoint band";
+      state_.controller_reason = "cooling to setpoint";
     } else if (!state_.heating_command) {
       state_.controller_reason = "cooling delay active";
     }
@@ -154,10 +158,21 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
 void ThermostatController::syncTrackedState(OutputDriver &heating, OutputDriver &cooling) {
   const DriverStatus heating_status = heating.status();
   const DriverStatus cooling_status = cooling.status();
+  // An output switched off from outside ends its run, or apply() would restart it inside the band.
   if (heating_status.known) {
+    if (heating_on_ && !heating_status.on && state_.heating_command) {
+      state_.heating_command = false;
+      state_.controller_state = "idle";
+      state_.controller_reason = "output switched off externally";
+    }
     heating_on_ = heating_status.on;
   }
   if (cooling_status.known) {
+    if (cooling_on_ && !cooling_status.on && state_.cooling_command) {
+      state_.cooling_command = false;
+      state_.controller_state = "idle";
+      state_.controller_reason = "output switched off externally";
+    }
     cooling_on_ = cooling_status.on;
   }
 }

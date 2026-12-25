@@ -33,8 +33,8 @@ These should remain first-class requirements:
    One relay output for cooling and one for heating, with hard interlocking so
    they can never be active at the same time.
 2. Thermostat mode
-   Maintain a fixed setpoint with hysteresis and per-output compressor/heater
-   delay logic.
+   Maintain a fixed setpoint with hysteresis (start at the band edge, stop at
+   the setpoint) and per-output compressor/heater delay logic.
 3. Profile mode
    Run a sequence of setpoints over time and fall back to thermostat mode after
    the profile ends.

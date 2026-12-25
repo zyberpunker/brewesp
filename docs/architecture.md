@@ -49,7 +49,7 @@ The ESP32 firmware should be split into small modules with clear boundaries.
 ### `control_engine`
 
 - thermostat state machine
-- hysteresis handling
+- hysteresis handling: start outside `setpoint +/- hysteresis`, run until the setpoint is reached, never start inside the band
 - heating/cooling delays
 - relay interlock
 - safety shutdown
