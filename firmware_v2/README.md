@@ -62,6 +62,7 @@ Current local thermostat behavior:
 - a run also ends on control-sensor fault, chamber limit or reboot; after a reboot it is not resumed inside the band, but a Wi-Fi plug that cannot be reached stays as it is until it can be reached again
 - an output switched off from outside is not restarted inside the band; outside the band it is started again on the next cycle, without the output delay
 - switching from manual to thermostat or profile mode inside the band lets a running output continue to setpoint
+- if the opposite output cannot be switched off, the running output is switched off too; the fault stays while the switch-off is retried, and a plug that does not answer may still be on
 
 Current local manual behavior:
 
@@ -69,6 +70,7 @@ Current local manual behavior:
 - saving manual output stores `mode=manual` in the local cached `fermentation_config`
 - control-sensor faults still force outputs off while in manual mode
 - manual mode reuses the configured heating/cooling output delays instead of bypassing them
+- a failed switch-off of the opposite output also stops the manual output and reports a fault
 
 Initial build commands:
 

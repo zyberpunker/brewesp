@@ -206,7 +206,8 @@ Additional OTA fields:
   when the new image is staged and reboot is pending, otherwise `0`
 - `heating` and `cooling` in `state` are string enums: `on`, `off`, or `unknown`
 - `fault` in `state` and `telemetry` is either `null` or a short string such as
-  `beer sensor stale` or `chamber sensor missing`
+  `beer sensor stale`, `chamber sensor missing`,
+  `heating output shutoff failed`, or `cooling output shutoff failed`
 - `beer_probe_stale` and `chamber_probe_stale` indicate firmware-side stale detection;
   the current firmware uses a fixed `30` second timeout for this fault model
 
@@ -435,9 +436,15 @@ Payload example:
 - the controller publishes per-probe `present`, `valid`, and `stale` flags for
   both beer and chamber probes
 - `fault` is controller-scoped, not a generic alarm bucket
-- `fault` becomes non-null only when the selected primary control sensor is
-  missing, invalid, or stale
-- when `fault` is non-null, the firmware forces both outputs off locally
+- `fault` becomes non-null when the selected primary control sensor is missing,
+  invalid, or stale, when the active mode cannot run (unsupported mode or
+  inactive profile), or when an output cannot be switched off
+- when `fault` is non-null, the firmware switches off every output it tracks as
+  on and retries each control cycle while that fails; an unreachable output that
+  was not known to be on may still be on, and is only commanded off before the
+  opposite output is started
+- if a switch-off fails while another fault is active, `fault` keeps the first
+  fault and `controller_reason` names the failed switch-off
 - a non-primary probe may still report `stale` or `invalid` without forcing a
   controller fault by itself
 - `control_sensor_missing`, `control_sensor_invalid`, and

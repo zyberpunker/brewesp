@@ -186,55 +186,33 @@ void ThermostatController::apply(OutputDriver &heating, OutputDriver &cooling, u
 
   // An unreachable plug may still be on, so the opposite output must be confirmed off before a new start.
   if (state_.heating_command && (cooling_on_ || (!heating_on_ && !cooling.status().known))) {
-    if (!cooling.setState(false)) {
+    if (!switchOff(cooling, cooling_on_, cooling_last_off_ms_, "cooling output shutoff failed", now_ms)) {
       state_.heating_command = false;
-      state_.controller_state = "fault";
-      state_.controller_reason = "cooling output shutoff failed";
-      state_.fault = "cooling output shutoff failed";
+      if (heating_on_) {
+        switchOff(heating, heating_on_, heating_last_off_ms_, "heating output shutoff failed", now_ms);
+      }
       return;
     }
-    cooling_on_ = false;
-    cooling_last_off_ms_ = now_ms;
   }
   if (state_.cooling_command && (heating_on_ || (!cooling_on_ && !heating.status().known))) {
-    if (!heating.setState(false)) {
+    if (!switchOff(heating, heating_on_, heating_last_off_ms_, "heating output shutoff failed", now_ms)) {
       state_.cooling_command = false;
-      state_.controller_state = "fault";
-      state_.controller_reason = "heating output shutoff failed";
-      state_.fault = "heating output shutoff failed";
+      if (cooling_on_) {
+        switchOff(cooling, cooling_on_, cooling_last_off_ms_, "cooling output shutoff failed", now_ms);
+      }
       return;
     }
-    heating_on_ = false;
-    heating_last_off_ms_ = now_ms;
   }
 
-  if (state_.heating_command != heating_on_) {
-    if (heating.setState(state_.heating_command)) {
-      heating_on_ = state_.heating_command;
-      if (!heating_on_) {
-        heating_last_off_ms_ = now_ms;
-      }
-    }
+  if (!state_.heating_command && heating_on_) {
+    switchOff(heating, heating_on_, heating_last_off_ms_, "heating output shutoff failed", now_ms);
+  } else if (state_.heating_command && !heating_on_) {
+    heating_on_ = heating.setState(true);
   }
-  if (state_.cooling_command != cooling_on_) {
-    if (cooling.setState(state_.cooling_command)) {
-      cooling_on_ = state_.cooling_command;
-      if (!cooling_on_) {
-        cooling_last_off_ms_ = now_ms;
-      }
-    }
-  }
-  if (state_.heating_command && cooling_on_) {
-    if (cooling.setState(false)) {
-      cooling_on_ = false;
-      cooling_last_off_ms_ = now_ms;
-    }
-  }
-  if (state_.cooling_command && heating_on_) {
-    if (heating.setState(false)) {
-      heating_on_ = false;
-      heating_last_off_ms_ = now_ms;
-    }
+  if (!state_.cooling_command && cooling_on_) {
+    switchOff(cooling, cooling_on_, cooling_last_off_ms_, "cooling output shutoff failed", now_ms);
+  } else if (state_.cooling_command && !cooling_on_) {
+    cooling_on_ = cooling.setState(true);
   }
 }
 
@@ -248,12 +226,27 @@ void ThermostatController::forceOff(OutputDriver &heating, OutputDriver &cooling
   state_.cooling_command = false;
   state_.automatic_control_active = false;
 
-  if (heating_on_ && heating.setState(false)) {
-    heating_on_ = false;
-    heating_last_off_ms_ = now_ms;
+  if (heating_on_) {
+    switchOff(heating, heating_on_, heating_last_off_ms_, "heating output shutoff failed", now_ms);
   }
-  if (cooling_on_ && cooling.setState(false)) {
-    cooling_on_ = false;
-    cooling_last_off_ms_ = now_ms;
+  if (cooling_on_) {
+    switchOff(cooling, cooling_on_, cooling_last_off_ms_, "cooling output shutoff failed", now_ms);
   }
+}
+
+bool ThermostatController::switchOff(OutputDriver &output, bool &tracked_on, uint32_t &last_off_ms,
+                                     const char *failure, uint32_t now_ms) {
+  // Also on failure: an unconfirmed command may still have stopped a compressor.
+  last_off_ms = now_ms;
+  if (output.setState(false)) {
+    tracked_on = false;
+    return true;
+  }
+  state_.controller_state = "fault";
+  state_.controller_reason = failure;
+  // A sensor fault set earlier in the cycle stays; the reason still names the output.
+  if (state_.fault.isEmpty()) {
+    state_.fault = failure;
+  }
+  return false;
 }
