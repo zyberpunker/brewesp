@@ -167,8 +167,10 @@ Suggested first control rules:
    - stop heating
    - stop cooling
    - enter fault state
-2. If the chamber probe is disabled or absent:
-   - continue with normal one-probe control using only beer temperature
+2. If the chamber probe is disabled, absent or unreadable:
+   - continue with normal one-probe control using only beer temperature, after
+     briefly using the last good chamber reading
+   - report it when the probe is enabled
 3. If the chamber probe is enabled:
    - allow heating and cooling demand to be created from beer temperature
    - block cooling if chamber temperature has already fallen too far below the

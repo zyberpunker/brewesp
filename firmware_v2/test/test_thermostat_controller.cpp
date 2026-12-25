@@ -853,6 +853,313 @@ void test_chamber_limit_ends_run_without_chatter() {
   TEST_ASSERT_EQUAL(calls, cooling.setStateCalls());
 }
 
+namespace {
+struct ChamberLoss {
+  void (*lose)(ProbeReading &);
+  const char *suffix;
+};
+
+const ChamberLoss kChamberLosses[] = {
+    {[](ProbeReading &probe) {
+       probe.present = false;
+       probe.valid = false;
+       probe.adjusted_c = NAN;
+     },
+     " (chamber sensor missing, limit not applied)"},
+    {[](ProbeReading &probe) {
+       probe.valid = false;
+       probe.stale = true;
+       probe.adjusted_c = NAN;
+     },
+     " (chamber sensor invalid, limit not applied)"},
+    {[](ProbeReading &probe) {
+       probe.stale = true;
+       probe.adjusted_c = NAN;
+     },
+     " (chamber sensor stale, limit not applied)"},
+};
+
+FermentationConfig chamberLimitConfig() {
+  FermentationConfig config = baseConfig();
+  config.sensors.secondary_enabled = true;
+  config.sensors.secondary_limit_hysteresis_c = 5.0f;
+  config.alarms.sensor_stale_s = 60;
+  return config;
+}
+
+// chamber_offset_c is how far the chamber is past the setpoint on the side that blocks the rig's output.
+SensorSnapshot chamberSensors(const Rig &rig, float beer_offset_c, float chamber_offset_c) {
+  SensorSnapshot snapshot = rig.sensors(beer_offset_c);
+  snapshot.chamber.adjusted_c = rig.heating_run ? 20.0f + chamber_offset_c : 20.0f - chamber_offset_c;
+  return snapshot;
+}
+
+SensorSnapshot lost(const Rig &rig, float beer_offset_c, const ChamberLoss &loss = kChamberLosses[0]) {
+  SensorSnapshot snapshot = rig.sensors(beer_offset_c);
+  loss.lose(snapshot.chamber);
+  return snapshot;
+}
+
+const ControllerState &step(Rig &rig, const FermentationConfig &config, const SensorSnapshot &sensors, uint32_t now_ms,
+                            const ProfileRuntimeState &profile = ProfileRuntimeState()) {
+  return runCycle(rig.controller, config, sensors, rig.heating, rig.cooling, now_ms, profile);
+}
+
+void assertReason(const ControllerState &state, const char *reason, const char *suffix = "") {
+  TEST_ASSERT_EQUAL_STRING((String(reason) + suffix).c_str(), state.controller_reason.c_str());
+}
+
+const char *runReason(const Rig &rig) {
+  return rig.heating_run ? "heating to setpoint" : "cooling to setpoint";
+}
+
+const char *limitReason(const Rig &rig) {
+  return rig.heating_run ? "chamber high limit active" : "chamber low limit active";
+}
+}  // namespace
+
+void test_lost_chamber_probe_releases_block_after_stale_time() {
+  for (const bool profile_mode : {false, true}) {
+    FermentationConfig config = chamberLimitConfig();
+    ProfileRuntimeState profile;
+    if (profile_mode) {
+      config.mode = "profile";
+      config.thermostat.setpoint_c = 30.0f;
+      profile.active = true;
+      profile.effective_target_c = 20.0f;
+    }
+    for (const bool heating_run : {true, false}) {
+      for (const ChamberLoss &loss : kChamberLosses) {
+        Rig rig(heating_run);
+        assertReason(step(rig, config, chamberSensors(rig, 2.0f, 6.0f), 1000, profile), limitReason(rig));
+
+        assertReason(step(rig, config, lost(rig, 2.0f, loss), 61000, profile), limitReason(rig));
+        TEST_ASSERT_EQUAL(0, rig.running().setStateCalls());
+
+        const ControllerState &state = step(rig, config, lost(rig, 2.0f, loss), 61001, profile);
+        TEST_ASSERT_TRUE(rig.running().status().on);
+        TEST_ASSERT_FALSE(rig.opposite().status().on);
+        TEST_ASSERT_EQUAL_STRING(heating_run ? "heating" : "cooling", state.controller_state.c_str());
+        TEST_ASSERT_TRUE(state.fault.isEmpty());
+        assertReason(state, runReason(rig), loss.suffix);
+      }
+    }
+  }
+}
+
+void test_running_output_without_chamber_probe_stops_at_setpoint() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    for (const ChamberLoss &loss : kChamberLosses) {
+      Rig rig(heating_run);
+      step(rig, config, chamberSensors(rig, 2.0f, 0.0f), 1000);
+
+      assertReason(step(rig, config, lost(rig, 2.0f, loss), 2000), runReason(rig));
+      assertReason(step(rig, config, lost(rig, 0.2f, loss), 61001), runReason(rig), loss.suffix);
+      TEST_ASSERT_TRUE(rig.running().status().on);
+
+      const ControllerState &state = step(rig, config, lost(rig, 0.0f, loss), 62000);
+      TEST_ASSERT_FALSE(rig.running().status().on);
+      TEST_ASSERT_EQUAL_STRING("idle", state.controller_state.c_str());
+      TEST_ASSERT_TRUE(state.fault.isEmpty());
+      assertReason(state, "within hysteresis", loss.suffix);
+    }
+  }
+}
+
+void test_held_chamber_value_still_limits_a_running_output() {
+  for (const bool heating_run : {true, false}) {
+    FermentationConfig config = chamberLimitConfig();
+    Rig rig(heating_run);
+    step(rig, config, chamberSensors(rig, 2.0f, 4.0f), 1000);
+    TEST_ASSERT_TRUE(rig.running().status().on);
+    // Moves the limit past the held chamber value.
+    config.thermostat.setpoint_c = heating_run ? 19.0f : 21.0f;
+
+    assertReason(step(rig, config, lost(rig, 2.0f), 2000), limitReason(rig));
+    TEST_ASSERT_FALSE(rig.running().status().on);
+  }
+}
+
+void test_idle_controller_reports_lost_chamber_probe_without_switching() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    step(rig, config, chamberSensors(rig, 0.0f, 0.0f), 1000);
+
+    const ControllerState &state = step(rig, config, lost(rig, 0.0f), 61001);
+
+    TEST_ASSERT_EQUAL_STRING("idle", state.controller_state.c_str());
+    assertReason(state, "within hysteresis", kChamberLosses[0].suffix);
+    TEST_ASSERT_EQUAL(0, rig.heating.setStateCalls());
+    TEST_ASSERT_EQUAL(0, rig.cooling.setStateCalls());
+  }
+}
+
+void test_released_chamber_block_still_waits_for_output_delay() {
+  FermentationConfig config = chamberLimitConfig();
+  config.thermostat.heating_delay_s = 300;
+  config.thermostat.cooling_delay_s = 300;
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    step(rig, config, chamberSensors(rig, 2.0f, 0.0f), 300000);
+    step(rig, config, chamberSensors(rig, 2.0f, 6.0f), 400000);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+
+    assertReason(step(rig, config, lost(rig, 2.0f), 500000),
+                 heating_run ? "heating delay active" : "cooling delay active", kChamberLosses[0].suffix);
+    step(rig, config, lost(rig, 2.0f), 699999);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    step(rig, config, lost(rig, 2.0f), 700000);
+    TEST_ASSERT_TRUE(rig.running().status().on);
+  }
+}
+
+void test_returning_chamber_probe_applies_limit_again() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    assertReason(step(rig, config, lost(rig, 2.0f), 1000), runReason(rig), kChamberLosses[0].suffix);
+    const int calls = rig.running().setStateCalls();
+
+    assertReason(step(rig, config, chamberSensors(rig, 2.0f, 0.0f), 2000), runReason(rig));
+    TEST_ASSERT_TRUE(rig.running().status().on);
+    TEST_ASSERT_EQUAL(calls, rig.running().setStateCalls());
+
+    step(rig, config, lost(rig, 2.0f), 100000);
+    assertReason(step(rig, config, chamberSensors(rig, 2.0f, 6.0f), 101000), limitReason(rig));
+    TEST_ASSERT_FALSE(rig.running().status().on);
+  }
+}
+
+void test_short_chamber_read_failure_does_not_start_blocked_output() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    for (const ChamberLoss &loss : kChamberLosses) {
+      Rig rig(heating_run);
+      step(rig, config, chamberSensors(rig, 2.0f, 6.0f), 1000);
+      assertReason(step(rig, config, lost(rig, 2.0f, loss), 6000), limitReason(rig));
+      step(rig, config, chamberSensors(rig, 2.0f, 6.0f), 50000);
+      // The time counts from the latest good reading.
+      assertReason(step(rig, config, lost(rig, 2.0f, loss), 110000), limitReason(rig));
+
+      TEST_ASSERT_EQUAL(0, rig.heating.setStateCalls());
+      TEST_ASSERT_EQUAL(0, rig.cooling.setStateCalls());
+    }
+  }
+}
+
+void test_chamber_probe_never_read_is_reported_from_first_cycle() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    for (const ChamberLoss &loss : kChamberLosses) {
+      Rig rig(heating_run);
+
+      const ControllerState &state = step(rig, config, lost(rig, 2.0f, loss), 0);
+
+      TEST_ASSERT_TRUE(rig.running().status().on);
+      TEST_ASSERT_TRUE(state.fault.isEmpty());
+      assertReason(state, runReason(rig), loss.suffix);
+    }
+  }
+}
+
+void test_chamber_hold_time_survives_millis_wrap() {
+  const FermentationConfig config = chamberLimitConfig();
+  const uint32_t last_good_ms = UINT32_MAX - 10000u;
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    step(rig, config, chamberSensors(rig, 2.0f, 6.0f), last_good_ms);
+
+    step(rig, config, lost(rig, 2.0f), last_good_ms + 60000u);
+    TEST_ASSERT_FALSE(rig.running().status().on);
+    step(rig, config, lost(rig, 2.0f), last_good_ms + 60001u);
+    TEST_ASSERT_TRUE(rig.running().status().on);
+  }
+}
+
+void test_probe_hold_is_tracked_during_manual_mode() {
+  const FermentationConfig config = chamberLimitConfig();
+  FermentationConfig manual = config;
+  manual.mode = "manual";
+  manual.manual.output = "off";
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    step(rig, manual, chamberSensors(rig, 2.0f, 6.0f), 100000);
+
+    assertReason(step(rig, config, lost(rig, 2.0f), 101000), limitReason(rig));
+    TEST_ASSERT_FALSE(rig.running().status().on);
+  }
+}
+
+void test_unused_chamber_limit_is_not_reported_as_lost() {
+  for (const bool heating_run : {true, false}) {
+    FermentationConfig disabled = chamberLimitConfig();
+    disabled.sensors.secondary_enabled = false;
+    Rig without_chamber(heating_run);
+    assertReason(step(without_chamber, disabled, lost(without_chamber, 2.0f), 100000), runReason(without_chamber));
+    TEST_ASSERT_TRUE(without_chamber.running().status().on);
+
+    FermentationConfig manual = chamberLimitConfig();
+    manual.mode = "manual";
+    manual.manual.output = heating_run ? "heating" : "cooling";
+    Rig manual_rig(heating_run);
+    assertReason(step(manual_rig, manual, lost(manual_rig, 2.0f), 100000),
+                 heating_run ? "manual heating selected" : "manual cooling selected");
+    TEST_ASSERT_TRUE(manual_rig.running().status().on);
+  }
+}
+
+void test_lost_control_probe_still_faults_with_outputs_off() {
+  const char *const faults[] = {"chamber sensor missing", "chamber sensor invalid", "chamber sensor stale"};
+  const char *const reasons[] = {"control sensor missing", "control sensor invalid", "control sensor stale"};
+  for (const bool heating_run : {true, false}) {
+    for (int i = 0; i < 3; ++i) {
+      FermentationConfig config = chamberLimitConfig();
+      config.sensors.control_sensor = "secondary";
+      Rig rig(heating_run);
+      SensorSnapshot good = rig.sensors(2.0f);
+      good.chamber.adjusted_c = good.beer.adjusted_c;
+      step(rig, config, good, 1000);
+      TEST_ASSERT_TRUE(rig.running().status().on);
+
+      const ControllerState &state = step(rig, config, lost(rig, 2.0f, kChamberLosses[i]), 2000);
+
+      TEST_ASSERT_EQUAL_STRING(faults[i], state.fault.c_str());
+      assertReason(state, reasons[i]);
+      TEST_ASSERT_FALSE(rig.heating.status().on);
+      TEST_ASSERT_FALSE(rig.cooling.status().on);
+    }
+
+    const FermentationConfig config = chamberLimitConfig();
+    Rig rig(heating_run);
+    step(rig, config, chamberSensors(rig, 2.0f, 0.0f), 1000);
+    SensorSnapshot both = lost(rig, 2.0f);
+    kChamberLosses[0].lose(both.beer);
+
+    const ControllerState &state = step(rig, config, both, 100000);
+
+    TEST_ASSERT_EQUAL_STRING("beer sensor missing", state.fault.c_str());
+    assertReason(state, "control sensor missing");
+    TEST_ASSERT_FALSE(rig.heating.status().on);
+    TEST_ASSERT_FALSE(rig.cooling.status().on);
+  }
+}
+
+void test_failed_shutoff_wins_over_lost_chamber_probe() {
+  const FermentationConfig config = chamberLimitConfig();
+  for (const bool heating_run : {true, false}) {
+    Rig rig(heating_run);
+    step(rig, config, lost(rig, 2.0f), 100000);
+    rig.running().setFailOnFalse(true);
+
+    const ControllerState &state = step(rig, config, lost(rig, 0.0f), 101000);
+
+    TEST_ASSERT_EQUAL_STRING(rig.runningFailure(), state.fault.c_str());
+    assertReason(state, rig.runningFailure());
+  }
+}
+
 void test_stuck_opposite_output_stops_run_inside_band() {
   const FermentationConfig config = baseConfig();
   for (const bool heating_run : {true, false}) {
@@ -1347,6 +1654,19 @@ int main(int argc, char **argv) {
   RUN_TEST(test_failed_shutoff_at_setpoint_does_not_resume_run);
   RUN_TEST(test_sensor_fault_ends_run);
   RUN_TEST(test_chamber_limit_ends_run_without_chatter);
+  RUN_TEST(test_lost_chamber_probe_releases_block_after_stale_time);
+  RUN_TEST(test_running_output_without_chamber_probe_stops_at_setpoint);
+  RUN_TEST(test_held_chamber_value_still_limits_a_running_output);
+  RUN_TEST(test_idle_controller_reports_lost_chamber_probe_without_switching);
+  RUN_TEST(test_released_chamber_block_still_waits_for_output_delay);
+  RUN_TEST(test_returning_chamber_probe_applies_limit_again);
+  RUN_TEST(test_short_chamber_read_failure_does_not_start_blocked_output);
+  RUN_TEST(test_chamber_probe_never_read_is_reported_from_first_cycle);
+  RUN_TEST(test_chamber_hold_time_survives_millis_wrap);
+  RUN_TEST(test_probe_hold_is_tracked_during_manual_mode);
+  RUN_TEST(test_unused_chamber_limit_is_not_reported_as_lost);
+  RUN_TEST(test_lost_control_probe_still_faults_with_outputs_off);
+  RUN_TEST(test_failed_shutoff_wins_over_lost_chamber_probe);
   RUN_TEST(test_stuck_opposite_output_stops_run_inside_band);
   RUN_TEST(test_stuck_opposite_output_stops_running_output);
   RUN_TEST(test_shutoff_fault_persists_inside_band);

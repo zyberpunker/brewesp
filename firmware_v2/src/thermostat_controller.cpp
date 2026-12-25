@@ -49,6 +49,13 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
   const bool heating_running = state_.heating_command && heating_on_;
   const bool cooling_running = state_.cooling_command && cooling_on_;
   state_ = ControllerState();
+  // Held for sensor_stale_s, so one bad read does not start an output the chamber limit blocks.
+  if (sensors.chamber.present && sensors.chamber.valid && !sensors.chamber.stale) {
+    held_chamber_c_ = sensors.chamber.adjusted_c;
+    chamber_ok_ms_ = now_ms;
+  } else if (now_ms - chamber_ok_ms_ > config.alarms.sensor_stale_s * 1000UL) {
+    held_chamber_c_ = NAN;
+  }
 
   if (!config.valid) {
     state_.controller_reason = "no active config";
@@ -109,13 +116,13 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
   bool heating_blocked = false;
   bool cooling_blocked = false;
 
-  if (config.sensors.control_sensor == "primary" && config.sensors.secondary_enabled && sensors.chamber.present &&
-      sensors.chamber.valid && !sensors.chamber.stale) {
+  const bool chamber_limits = config.sensors.control_sensor == "primary" && config.sensors.secondary_enabled;
+  if (chamber_limits) {
     const float chamber_limit = config.sensors.secondary_limit_hysteresis_c;
-    if (cooling_demand && sensors.chamber.adjusted_c <= (setpoint - chamber_limit)) {
+    if (cooling_demand && held_chamber_c_ <= (setpoint - chamber_limit)) {
       cooling_blocked = true;
     }
-    if (heating_demand && sensors.chamber.adjusted_c >= (setpoint + chamber_limit)) {
+    if (heating_demand && held_chamber_c_ >= (setpoint + chamber_limit)) {
       heating_blocked = true;
     }
   }
@@ -151,6 +158,10 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
     state_.cooling_command = false;
     state_.controller_state = "heating";
     state_.controller_reason = "mutual exclusion enforced";
+  }
+  if (chamber_limits && isnan(held_chamber_c_)) {
+    const char *problem = !sensors.chamber.present ? "missing" : !sensors.chamber.valid ? "invalid" : "stale";
+    state_.controller_reason += String(" (chamber sensor ") + problem + ", limit not applied)";
   }
   return state_;
 }
