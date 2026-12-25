@@ -280,7 +280,8 @@ Behavior:
 `gpio` outputs are controlled throughout. `shelly_http_rpc` and `kasa_local`
 outputs cannot be reached while Wi-Fi is down and keep their last state until it
 returns, so a plug that is on stays on for the whole outage. Use a plug-side
-auto-off timer or a `gpio` relay where that is not acceptable.
+auto-off timer or a `gpio` relay where that is not acceptable. Set such a timer
+well above a normal run, since every auto-off starts the output delay.
 
 Heating or cooling is only started once the opposite output is confirmed off. If
 that output cannot be reached, the controller reports a fault and does not start.
@@ -288,8 +289,10 @@ that output cannot be reached, the controller reports a fault and does not start
 If the opposite output cannot be switched off, a running output is switched off
 too. While an output should be off and the controller tracks it as on, a failed
 switch-off is retried every control cycle and the fault stays. A failed or
-unconfirmed switch-off also starts the output delay. An unreachable plug that was
-not known to be on does not end a run.
+unconfirmed switch-off also starts the output delay, and so does an output that
+is switched off from outside. In both cases the delay counts from when the
+controller reads the output as off.
+An unreachable plug that was not known to be on does not end a run.
 
 Recommended AP behavior:
 
@@ -480,7 +483,7 @@ Operator workflow expectations:
 - the web UI and local UI should only present persistent manual output controls
   when the active run mode is `manual`
 - while in `thermostat` or `profile`, imperative output buttons should be
-  hidden or disabled because automatic control would immediately reclaim the
+  hidden or disabled because automatic control would reclaim the
   outputs
 - leaving `manual` mode for `thermostat` or `profile` should first drive both
   outputs off, then hand control back to the automatic mode

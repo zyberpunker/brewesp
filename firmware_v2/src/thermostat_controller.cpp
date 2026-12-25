@@ -155,30 +155,37 @@ const ControllerState &ThermostatController::evaluate(const FermentationConfig &
   return state_;
 }
 
-void ThermostatController::syncTrackedState(OutputDriver &heating, OutputDriver &cooling) {
+void ThermostatController::syncTrackedState(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms) {
   const DriverStatus heating_status = heating.status();
   const DriverStatus cooling_status = cooling.status();
   // An output switched off from outside ends its run, or apply() would restart it inside the band.
+  // The off reading also starts the output delay, or restarts it after an unconfirmed switch-off.
   if (heating_status.known) {
-    if (heating_on_ && !heating_status.on && state_.heating_command) {
-      state_.heating_command = false;
-      state_.controller_state = "idle";
-      state_.controller_reason = "output switched off externally";
+    if (heating_on_ && !heating_status.on) {
+      heating_last_off_ms_ = now_ms;
+      if (state_.heating_command) {
+        state_.heating_command = false;
+        state_.controller_state = "idle";
+        state_.controller_reason = "output switched off externally";
+      }
     }
     heating_on_ = heating_status.on;
   }
   if (cooling_status.known) {
-    if (cooling_on_ && !cooling_status.on && state_.cooling_command) {
-      state_.cooling_command = false;
-      state_.controller_state = "idle";
-      state_.controller_reason = "output switched off externally";
+    if (cooling_on_ && !cooling_status.on) {
+      cooling_last_off_ms_ = now_ms;
+      if (state_.cooling_command) {
+        state_.cooling_command = false;
+        state_.controller_state = "idle";
+        state_.controller_reason = "output switched off externally";
+      }
     }
     cooling_on_ = cooling_status.on;
   }
 }
 
 void ThermostatController::apply(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms) {
-  syncTrackedState(heating, cooling);
+  syncTrackedState(heating, cooling, now_ms);
   if (!state_.fault.isEmpty()) {
     forceOff(heating, cooling, now_ms);
     return;
@@ -221,7 +228,7 @@ const ControllerState &ThermostatController::state() const {
 }
 
 void ThermostatController::forceOff(OutputDriver &heating, OutputDriver &cooling, uint32_t now_ms) {
-  syncTrackedState(heating, cooling);
+  syncTrackedState(heating, cooling, now_ms);
   state_.heating_command = false;
   state_.cooling_command = false;
   state_.automatic_control_active = false;
